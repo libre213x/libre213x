@@ -1359,14 +1359,19 @@ impl Transport for MockTransport {
                                     {
                                         p[7] = 3; // unsupported
                                     } else {
+                                        let mut range_err = false;
                                         match param {
                                             MixerParam::Capture => {
-                                                cfg.mixer.capture =
-                                                    MixerCaptureSource::from_raw(val).unwrap();
+                                                match MixerCaptureSource::from_raw(val) {
+                                                    Some(src) => cfg.mixer.capture = src,
+                                                    None => range_err = true,
+                                                }
                                             }
                                             MixerParam::Monitor => {
-                                                cfg.mixer.monitor =
-                                                    MixerMonitorSource::from_raw(val).unwrap();
+                                                match MixerMonitorSource::from_raw(val) {
+                                                    Some(src) => cfg.mixer.monitor = src,
+                                                    None => range_err = true,
+                                                }
                                             }
                                             MixerParam::Balance => cfg.mixer.balance = val,
                                             MixerParam::MicGain => cfg.mixer.mic_gain = val,
@@ -1384,20 +1389,24 @@ impl Transport for MockTransport {
                                                 cfg.mixer.uac_out_active = out_act;
                                             }
                                         }
-                                        cfg.mixer = MixerState::from_raw_fields(
-                                            cfg.mixer.capture,
-                                            cfg.mixer.monitor,
-                                            cfg.mixer.balance,
-                                            cfg.mixer.mic_gain,
-                                            cfg.mixer.mic_mute,
-                                            cfg.mixer.adc_vol,
-                                            cfg.mixer.hp_vol,
-                                            cfg.mixer.hp_mute,
-                                            cfg.mixer.mic_plugged,
-                                            cfg.mixer.codec_inited,
-                                            cfg.mixer.uac_out_active,
-                                        );
-                                        p[3] = val;
+                                        if range_err {
+                                            p[7] = 2; // range
+                                        } else {
+                                            cfg.mixer = MixerState::from_raw_fields(
+                                                cfg.mixer.capture,
+                                                cfg.mixer.monitor,
+                                                cfg.mixer.balance,
+                                                cfg.mixer.mic_gain,
+                                                cfg.mixer.mic_mute,
+                                                cfg.mixer.adc_vol,
+                                                cfg.mixer.hp_vol,
+                                                cfg.mixer.hp_mute,
+                                                cfg.mixer.mic_plugged,
+                                                cfg.mixer.codec_inited,
+                                                cfg.mixer.uac_out_active,
+                                            );
+                                            p[3] = val;
+                                        }
                                     }
                                 }
                             }
@@ -2820,5 +2829,48 @@ mod tests {
         assert_eq!(after_rst.active_slot, 0xFF);
         assert_eq!(after_rst.seq_lo, 0);
         assert_eq!(mock.open_cfg().unwrap().cfg_source_raw(), 0);
+    }
+
+    #[test]
+    fn mock_mixer_rejects_invalid_capture_and_monitor_values() {
+        let cfg = MockOpenCfg::new(0x33, 0x3F, 0, 7, &MscfBody::default())
+            .with_cap2_flags(CAP2_AUDIO_MIXER | CAP2_UAC_OUT);
+        let mut mock = MockTransport::for_model(ChipModel::Ms2131s).with_open_cfg(cfg);
+
+        let bad_cap = mock.xfer8(&[
+            0x01,
+            OP_OPEN_CFG,
+            CFG_SUB_MIXER_SET,
+            MixerParam::Capture.id(),
+            0xFF,
+            0,
+            0,
+            0,
+            0,
+        ]);
+        assert!(matches!(
+            bad_cap,
+            Err(TransportError::Proto(
+                ProtoError::InvalidOpenCfgValue { .. }
+            ))
+        ));
+
+        let bad_mon = mock.xfer8(&[
+            0x01,
+            OP_OPEN_CFG,
+            CFG_SUB_MIXER_SET,
+            MixerParam::Monitor.id(),
+            0xFE,
+            0,
+            0,
+            0,
+            0,
+        ]);
+        assert!(matches!(
+            bad_mon,
+            Err(TransportError::Proto(
+                ProtoError::InvalidOpenCfgValue { .. }
+            ))
+        ));
     }
 }

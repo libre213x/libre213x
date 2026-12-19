@@ -345,7 +345,7 @@ pub(crate) fn select_single_device(
             candidates,
         });
     }
-    Ok(matched.into_iter().next().expect("single match"))
+    matched.into_iter().next().ok_or(TransportError::NoDevice)
 }
 
 fn probe_filtered_with<FReadDesc>(

@@ -706,7 +706,7 @@ impl<T: Transport> Device<T> {
 
             let word: [u8; 4] = data[probe_ofs..probe_ofs + 4]
                 .try_into()
-                .expect("4-byte slice");
+                .map_err(|_| ChipError::FlashOp("internal error: invalid 4-byte slice".into()))?;
             let mut w4_ok = false;
             if self.write_flash_4(probe_ofs as u32, word).is_ok() {
                 if let Ok(check8) = self.read_flash_8_unchecked(probe_ofs as u32) {
@@ -722,7 +722,9 @@ impl<T: Transport> Device<T> {
                     let mut ofs = seg_start;
                     while ofs + 4 <= seg_end {
                         if ofs != probe_ofs {
-                            let w: [u8; 4] = data[ofs..ofs + 4].try_into().expect("4-byte slice");
+                            let w: [u8; 4] = data[ofs..ofs + 4].try_into().map_err(|_| {
+                                ChipError::FlashOp("internal error: invalid 4-byte slice".into())
+                            })?;
                             if w != [0xFF; 4] {
                                 self.write_flash_4(ofs as u32, w)?;
                             }
@@ -2020,7 +2022,7 @@ where
             .verify_backup_bytes
             .as_ref()
             .ok_or(ChipError::BackupRequired)?;
-        let expected_backup_sha = backup_sha.as_ref().expect("backup sha");
+        let expected_backup_sha = backup_sha.as_ref().ok_or(ChipError::BackupRequired)?;
         let (live_before, read_method, read_warns) =
             dev.read_flash_checked(0, backup_bytes.len() as u32, |done, total| {
                 on_event(FlashEvent::Progress {

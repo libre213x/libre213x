@@ -69,7 +69,9 @@ pub fn run_with_device<T: Transport>(
     let (rep, src) = match action {
         OsdCliAction::Status => (dev.get_live_osd_status()?, None),
         OsdCliAction::Upload { force, .. } => {
-            let (raw_4bpp, desc) = staged.expect("staged OSD bytes");
+            let (raw_4bpp, desc) = staged.ok_or_else(|| {
+                CliError::operational("internal error: missing staged OSD payload")
+            })?;
             (dev.upload_live_osd(raw_4bpp, *force)?, Some(desc))
         }
         OsdCliAction::Clear => (dev.clear_live_osd()?, None),
@@ -240,5 +242,22 @@ mod tests {
             v2.upload_live_osd(&encoded, false),
             Err(ChipError::OpenCfgUnsupportedFeature(_))
         ));
+
+        let mut s_dev = Device::probe(mock_s_open()).expect("probe");
+        let missing_staged = run_with_device(
+            &mut s_dev,
+            &OsdCliAction::Upload {
+                file: std::path::PathBuf::from("dummy.png"),
+                fit: OsdFit::Contain,
+                dither: true,
+                raw: false,
+                force: false,
+            },
+            None,
+            true,
+        );
+        let err = missing_staged.unwrap_err();
+        assert_eq!(err.code, 1);
+        assert!(err.message.contains("missing staged OSD payload"));
     }
 }

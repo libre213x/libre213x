@@ -364,7 +364,9 @@ pub fn run_with_device<T: Transport>(
             }
 
             let opts = if need_opts {
-                let c = cur.as_ref().expect("cur read when need_opts");
+                let c = cur.as_ref().ok_or_else(|| {
+                    CliError::operational("internal error: missing TX control state")
+                })?;
                 let mute = if mute_audio {
                     true
                 } else if no_mute_audio {
@@ -387,7 +389,9 @@ pub fn run_with_device<T: Transport>(
             if let Some(ref btn_str) = button {
                 let btn_en = parse_bool_str("button", btn_str)
                     .map_err(|e| CliError::usage(e.to_string()))?;
-                let c = cur.as_ref().expect("cur read when button set");
+                let c = cur.as_ref().ok_or_else(|| {
+                    CliError::operational("internal error: missing TX control state")
+                })?;
                 let (mute, gcp) = opts.unwrap_or((c.blank_mute_aud, c.blank_gcp_avmute));
                 let mut bo = 0u8;
                 if mute {

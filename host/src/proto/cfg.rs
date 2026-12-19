@@ -3423,9 +3423,12 @@ pub fn parse_rgb_color(raw: &str) -> Result<[u8; 3], String> {
         .or_else(|| s.strip_prefix("0x"))
         .unwrap_or(s);
     if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        let r = u8::from_str_radix(&hex[0..2], 16).unwrap();
-        let g = u8::from_str_radix(&hex[2..4], 16).unwrap();
-        let b = u8::from_str_radix(&hex[4..6], 16).unwrap();
+        let r =
+            u8::from_str_radix(&hex[0..2], 16).map_err(|_| format!("invalid hex color '{raw}'"))?;
+        let g =
+            u8::from_str_radix(&hex[2..4], 16).map_err(|_| format!("invalid hex color '{raw}'"))?;
+        let b =
+            u8::from_str_radix(&hex[4..6], 16).map_err(|_| format!("invalid hex color '{raw}'"))?;
         return Ok([r, g, b]);
     }
     Err(format!(
@@ -4877,8 +4880,14 @@ mod tests {
         assert_eq!(matching_cap_pattern_for_rgb(TX_BLANK_FOSDEM_RGB), None);
         assert_eq!(parse_rgb_color("blue").unwrap(), [0, 0, 255]);
         assert_eq!(parse_rgb_color("#1234AB").unwrap(), [0x12, 0x34, 0xAB]);
+        assert_eq!(parse_rgb_color("0x010203").unwrap(), [1, 2, 3]);
         assert_eq!(parse_rgb_color("10, 20, 30").unwrap(), [10, 20, 30]);
         assert!(parse_rgb_color("notacolor").is_err());
+        assert!(parse_rgb_color("#12345G").is_err());
+        assert!(parse_rgb_color("0x12345").is_err());
+        assert!(parse_rgb_color("#1234567").is_err());
+        assert!(parse_rgb_color("10,20").is_err());
+        assert!(parse_rgb_color("300,0,0").is_err());
 
         // Default page0/page1: unblanked, cap_pattern = 0x11 (black)
         let def = TxCtrlState::from_pages([0x0A, 0, 0, 0], [0x20, 0, 0, TX_CAP_PAT_BLACK_HW << 3])
