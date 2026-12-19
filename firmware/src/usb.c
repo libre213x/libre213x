@@ -482,8 +482,13 @@ static void handle_get_descriptor(void) MS_NONBANKED
             /* fallthrough */
         case USB_DT_CONFIG:
             if (recovery_mode) {
-                xstr = CFG_DESC_RECOVERY;
-                len = CFG_DESC_RECOVERY_LEN;
+                if (dwc.speed == USB_SPEED_SUPER) {
+                    xstr = CFG_DESC_RECOVERY_SS;
+                    len = CFG_DESC_RECOVERY_SS_LEN;
+                } else {
+                    xstr = CFG_DESC_RECOVERY_HS;
+                    len = CFG_DESC_RECOVERY_HS_LEN;
+                }
             } else if (dwc.speed == USB_SPEED_SUPER) {
                 xstr = cfg_desc_buf;
                 len = CFG_DESC_SS_LEN;
@@ -547,7 +552,7 @@ static void handle_get_descriptor(void) MS_NONBANKED
             || setup.wValue_lo != 0U)
             goto stall;
         if (setup.wValue_hi == HID_DT_HID) {
-            xstr = recovery_mode ? &CFG_DESC_RECOVERY[18] : &cfg_desc_buf[CFG_DESC_SS_HID_OFS];
+            xstr = recovery_mode ? &CFG_DESC_RECOVERY_SS[18] : &cfg_desc_buf[CFG_DESC_SS_HID_OFS];
             len = 9U;
             goto send_xdata;
         }
@@ -613,6 +618,7 @@ static void handle_set_configuration(void) MS_NONBANKED
             uvc_on_set_config(1U);
         }
         dwc3_hid_in_enable();
+        dwc3_on_configured();
     }
 }
 

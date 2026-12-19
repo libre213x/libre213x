@@ -33,7 +33,7 @@ static __xdata uint8_t serial_tmp[32];
 #define DWC3_DCTL_RUN_STOP              (1UL << 31)
 #define DWC3_DSTS_DEVCTRLHLT            (1UL << 22)
 #define DWC3_DEVTEN_MASK                0x00000C56UL
-#define DWC3_DALEPENA_ALL               0x0000FFFFUL
+#define DWC3_DALEPENA_EP0               0x00000003UL
 
 struct dwc3_reg_op {
     uint16_t addr;
@@ -59,15 +59,14 @@ static const __code struct dwc3_reg_op dwc3_init_ops[] = {
     { DWC3_DCFG,         7UL,          4UL },
 };
 
-static const __code struct dwc3_reg_op dwc3_run_op = {
-    DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP
-};
-
-static const __code struct dwc3_reg_op dwc3_post_ep_ops[] = {
-    { DWC3_DALEPENA,      0xFFFFFFFFUL, DWC3_DALEPENA_ALL },
+static const __code struct dwc3_reg_op dwc3_pre_run_ops[] = {
     { DWC3_DEVTEN,        0xFFFFFFFFUL, DWC3_DEVTEN_MASK },
     /* S-series sets REQP1P2P3 only (no SUSPHY bit 17). */
     { DWC3_GUSB3PIPECTL0, 0UL,          0x01000000UL },
+};
+
+static const __code struct dwc3_reg_op dwc3_run_op = {
+    DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP
 };
 
 static const __code struct reg8_op dwc3_s_glue_seq[] = {
@@ -109,14 +108,6 @@ static void dwc3_apply_seq(const __code struct dwc3_reg_op *op, uint8_t n) MS_SA
     }
 }
 
-static void dwc3_dalepena_or(uint8_t bit_mask) MS_SAMEBANK
-{
-    dwc3_op_cur.addr = DWC3_DALEPENA;
-    dwc3_op_cur.clr  = 0UL;
-    dwc3_op_cur.set  = (uint32_t)bit_mask;
-    dwc3_apply_one();
-}
-
 uint8_t dwc3_init(void)
 {
     uint16_t retries;
@@ -151,26 +142,27 @@ uint8_t dwc3_init(void)
     dwc.eps[DWC3_EP_HID_IN].trb_dma = DMA_EP9_TRB;
     dwc.eps[DWC3_EP_HID_IN].maxpacket = 64U;
     dwc.eps[DWC3_EP_HID_IN].type = 3U;
-    dwc.eps[DWC3_EP_HID_IN].binterval = 10U;
+    dwc.eps[DWC3_EP_HID_IN].binterval = 8U;
 
     dwc.speed = USB_SPEED_HIGH;
-    dwc3_apply_seq(&dwc3_run_op, 1U);
-    for (retries = 5000U; retries > 0U; retries--) {
-        if ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) == 0UL)
-            break;
-    }
 
+    /* Configure EP0 resources, SETUP TRB, and DEVTEN before asserting RUN_STOP. */
     (void)dwc3_send_ep_cmd(0U, DWC3_DEPCMD_DEPSTARTCFG, 0UL, 0UL);
     for (i = 0U; i < dwc.num_eps; i++)
         (void)dwc3_send_ep_cmd(i, DWC3_DEPCMD_SETTRANSFRESOURCE, 1UL, 0UL);
 
     dwc3_ep0_set_config(0U, DWC3_DEPCFG_ACTION_INIT);
-    dwc3_dalepena_or(1U);
     dwc3_ep0_set_config(1U, DWC3_DEPCFG_ACTION_INIT);
-    dwc3_dalepena_or(2U);
+    dwc3_write32(DWC3_DALEPENA, DWC3_DALEPENA_EP0);
 
     dwc3_ep0_out_start();
-    dwc3_apply_seq(dwc3_post_ep_ops, REG_SEQ_LEN(dwc3_post_ep_ops));
+    dwc3_apply_seq(dwc3_pre_run_ops, REG_SEQ_LEN(dwc3_pre_run_ops));
+
+    dwc3_apply_seq(&dwc3_run_op, 1U);
+    for (retries = 5000U; retries > 0U; retries--) {
+        if ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) == 0UL)
+            break;
+    }
 
     reg_apply_seq(dwc3_s_tail_seq, REG_SEQ_LEN(dwc3_s_tail_seq));
 

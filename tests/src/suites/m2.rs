@@ -15,7 +15,7 @@ use ms213xtool::proto::video::{decode_picture_controls, decode_scaler};
 use crate::EmuError;
 use crate::cpu::C51;
 use crate::fixtures::{
-    CFG_DESC_RECOVERY, DEV_DESC_M1_SS, HID_REPORT_VS, HdmiModeSpec, find_ms213x, gd, get_le32,
+    CFG_DESC_RECOVERY_SS, DEV_DESC_M1_SS, HID_REPORT_VS, HdmiModeSpec, find_ms213x, gd, get_le32,
     hdmi_mode, hid_get, hid_set, load_edid_ref, make_default_synth_v2_flash, make_vs_probe, r16,
     run_edid_decode_check, utf16_desc, uvc_set,
 };
@@ -930,7 +930,7 @@ fn suite7_recovery_zero_hdmi(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
         "P2.1==0 cold boot VID:PID={vid:04X}:{pid:04X}"
     );
     ensure!(
-        expect_data(&res, "cfg")? == CFG_DESC_RECOVERY,
+        expect_data(&res, "cfg")? == CFG_DESC_RECOVERY_SS,
         "recovery cfg mismatch"
     );
     ensure!(

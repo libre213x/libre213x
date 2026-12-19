@@ -11,7 +11,7 @@ use clap::Args;
 use crate::EmuError;
 use crate::cpu::C51;
 use crate::fixtures::{
-    BaseEdidParams, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY, HID_REPORT_ALT,
+    BaseEdidParams, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY_SS, HID_REPORT_ALT,
     HID_REPORT_VS, SS_DEFAULT_PROBE, build_base_edid_block0, build_dirty_hdmi20_edid_256,
     build_dvi_edid_128, build_eddc_blockmap_384, cfg_desc_v2, code_has_uvc_xu, edid_fix_checksum,
     expected_qtab_row, gd, get_if_req, get_le32, hdmi_mode, hid_get, hid_set, load_edid_ref,
@@ -1979,7 +1979,7 @@ fn check13_recovery_isolation(code: &[u8], flash_bytes: &[u8]) -> Result<(), Emu
         "unexpected cold boot VID:PID={boot_vid:04X}:{boot_pid:04X}"
     );
     ensure!(
-        expect_data(&res, "cfg")? == CFG_DESC_RECOVERY
+        expect_data(&res, "cfg")? == CFG_DESC_RECOVERY_SS
             && expect_data(&res, "hid_rdesc")? == HID_REPORT_VS,
         "recovery cfg/hid_rdesc mismatch"
     );

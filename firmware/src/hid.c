@@ -927,13 +927,23 @@ void hid_class_setup(void) MS_NONBANKED
             return;
         }
 #if MS_IS_S_SERIES
-        /* Strictly STALL wValue == 0x0300 and unarmed/malformed reports with 0 SPI writes. */
-        if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U)
+        /* Strictly STALL wValue == 0x0300 and malformed reports with 0 SPI writes.
+         * Accept padded SET_REPORT(0x0301) up to 4096 B from OS HID stacks. */
+        if (setup.wValue != HID_REPORT_FEATURE_1
+            || setup.wLength < 9U || setup.wLength > 4096U)
             goto stall;
+        if (setup.wLength > dwc.eps[0].maxpacket) {
+            if (!recovery_mode && (stream_live != 0U || video_running != 0U))
+                goto stall;
+            dwc.ep0_bulk = 1U;
+        }
 #else
         if (recovery_mode) {
-            if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U)
+            if (setup.wValue != HID_REPORT_FEATURE_1
+                || setup.wLength < 9U || setup.wLength > 4096U)
                 goto stall;
+            if (setup.wLength > dwc.eps[0].maxpacket)
+                dwc.ep0_bulk = 1U;
         } else {
             if (setup.wValue_hi != 0x03U || setup.wLength != 8U)
                 goto stall;
@@ -991,11 +1001,12 @@ void hid_class_out_complete(void) MS_NONBANKED
     }
 
 #if MS_IS_S_SERIES
-    if (setup.wValue != HID_REPORT_FEATURE_1 || setup.wLength != 9U) {
+    if (setup.wValue != HID_REPORT_FEATURE_1
+        || setup.wLength < 9U || setup.wLength > 4096U) {
         dwc.ep0_stall = 1U;
         return;
     }
-    dma_read_xdata(DMA_EP0_OUT_BUF, hid_rx, 9U);
+    dma_read_xdata(dwc.ep0_bulk ? DMA_HID_BULK_OUT : DMA_EP0_OUT_BUF, hid_rx, 9U);
     if (hid_rx[0] != 0x01U) {
         dwc.ep0_stall = 1U;
         return;
@@ -1004,7 +1015,7 @@ void hid_class_out_complete(void) MS_NONBANKED
         cmd_buf[i] = hid_rx[1U + i];
 #else
     if (recovery_mode) {
-        dma_read_xdata(DMA_EP0_OUT_BUF, hid_rx, 9U);
+        dma_read_xdata(dwc.ep0_bulk ? DMA_HID_BULK_OUT : DMA_EP0_OUT_BUF, hid_rx, 9U);
         if (hid_rx[0] != 0x01U) {
             dwc.ep0_stall = 1U;
             return;

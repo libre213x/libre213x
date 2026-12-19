@@ -493,7 +493,7 @@ def _build_config_desc(
     body += bytes((0x09, 0x04, hid_if, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00))
     hid_ofs = 9 + len(body)
     body += bytes((0x09, 0x21, 0x10, 0x01, 0x21, 0x01, 0x22)) + _u16le(cfg["hid_report_len"])
-    body += bytes((0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x10))
+    body += bytes((0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x08))
     if is_ss:
         body += bytes((0x06, 0x30, 0x00, 0x00, 0x40, 0x00))
 
@@ -508,11 +508,24 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
     rec_pid = spec["recovery_pid"]
 
     rec_cfg = spec["recovery_config"]
-    cfg_recovery = (
-        bytes((0x09, 0x02, 0x1B, 0x00, 0x01, 0x01, 0x00, 0x80, rec_cfg["max_power"]))
-        + bytes((0x09, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00))
+    rec_if_hid_ep = (
+        bytes((0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00))
         + bytes((0x09, 0x21, 0x10, 0x01, 0x21, 0x01, 0x22))
         + _u16le(rec_cfg["hid_report_len"])
+        + bytes((0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x08))
+    )
+    rec_ss_body = rec_if_hid_ep + bytes((0x06, 0x30, 0x00, 0x00, 0x40, 0x00))
+    cfg_recovery_ss = (
+        bytes((0x09, 0x02))
+        + _u16le(9 + len(rec_ss_body))
+        + bytes((0x01, 0x01, 0x00, 0x80, rec_cfg["max_power"]))
+        + rec_ss_body
+    )
+    cfg_recovery_hs = (
+        bytes((0x09, 0x02))
+        + _u16le(9 + len(rec_if_hid_ep))
+        + bytes((0x01, 0x01, 0x00, 0x80, rec_cfg["max_power"]))
+        + rec_if_hid_ep
     )
 
     hid_alt = bytes(spec["hid_reports"]["alt"])
@@ -552,7 +565,8 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
     assert prod_rec["ms2131"] == prod_rec["ms2130"][:12] + b"1" + prod_rec["ms2130"][13:]
 
     tail_common_items: list[tuple[str, bytes]] = [
-        ("CFG_RECOVERY", cfg_recovery),
+        ("CFG_RECOVERY_SS", cfg_recovery_ss),
+        ("CFG_RECOVERY_HS", cfg_recovery_hs),
         ("HID_VS", hid_vs),
         ("BOS", bos_desc),
         ("DEV_QUAL", dev_qual_norm),
@@ -592,7 +606,8 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
         "#ifndef USB_DESC_GEN_H",
         "#define USB_DESC_GEN_H",
         "",
-        f"#define CFG_DESC_RECOVERY_LEN       {len(cfg_recovery)}U",
+        f"#define CFG_DESC_RECOVERY_SS_LEN    {len(cfg_recovery_ss)}U",
+        f"#define CFG_DESC_RECOVERY_HS_LEN    {len(cfg_recovery_hs)}U",
         f"#define HID_REPORT_ALT_LEN          {len(hid_alt)}U",
         f"#define HID_REPORT_VS_LEN           {len(hid_vs)}U",
         f"#define BOS_DESC_LEN                {len(bos_desc)}U",

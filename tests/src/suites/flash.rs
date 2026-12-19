@@ -10,7 +10,8 @@ use ms213xtool::proto::cfg::crc16_ccitt_false;
 
 use crate::EmuError;
 use crate::fixtures::{
-    CFG_DESC_RECOVERY, HID_REPORT_VS, gd, hid_get, hid_set, r16, set_if_req, utf16_desc, uvc_get,
+    CFG_DESC_RECOVERY_HS, CFG_DESC_RECOVERY_SS, HID_REPORT_VS, gd, hid_get, hid_set, r16,
+    set_if_req, utf16_desc, uvc_get,
 };
 use crate::periph::{ChipModelConfig, ColdResetEventKind, HostStep, StepOutcome, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile_with_hook};
@@ -685,6 +686,10 @@ fn test3_fc_hid_only_bulk_and_exit(
     let mut w4_pkt = [1, 0x34, 0x03, 0x20, 0xFE, 0, 0, 0, 0];
     w4_pkt[5..9].copy_from_slice(&w4_data);
 
+    let mut padded_f4 = vec![0u8; 4096];
+    padded_f4[0] = 0x01;
+    padded_f4[1] = 0xF4;
+
     let script = vec![
         HostStep::control_in("dev_norm0", gd(1, 0, 18, 0)),
         HostStep::control_in(
@@ -716,6 +721,22 @@ fn test3_fc_hid_only_bulk_and_exit(
         hid_set_step("rec_unarmed_0303", 0x0303, 0, &rec_unarmed),
         hid_set_step("s_f4", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
         HostStep::control_in("g_f4", hid_get(0x0301, 0, 9)),
+        hid_set_step("s_f4_pad4096", 0x0301, 0, &padded_f4),
+        HostStep::control_in("g_f4_pad4096", hid_get(0x0301, 0, 9)),
+        hid_set_step(
+            "e7_zlp_ss_arm",
+            0x0301,
+            0,
+            &[1, 0xE7, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0],
+        ),
+        HostStep::control_in("bulk_r_zlp_ss", hid_get(0x0303, 0, 4096)),
+        hid_set_step(
+            "e7_nozlp_ss_arm",
+            0x0301,
+            0,
+            &[1, 0xE7, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0],
+        ),
+        HostStep::control_in("bulk_r_nozlp_ss", hid_get(0x0303, 0, 512)),
         hid_set_step(
             "fb_30000",
             0x0301,
@@ -827,7 +848,7 @@ fn test3_fc_hid_only_bulk_and_exit(
 
     check_vid_pid("dev_norm0", spec.pid)?;
     check_vid_pid("dev_rec", 0x0001)?;
-    if res.first_bytes("cfg_rec")? != CFG_DESC_RECOVERY {
+    if res.first_bytes("cfg_rec")? != CFG_DESC_RECOVERY_SS {
         return Err(EmuError::Assertion(format!("{target} cfg_rec mismatch")));
     }
     if res.first_bytes("str2_rec")? != utf16_desc(spec.rec_prod).as_slice() {
@@ -857,6 +878,34 @@ fn test3_fc_hid_only_bulk_and_exit(
             "{target} 0xF4={} want {}",
             hex_str(got_f4),
             hex_str(&exp_f4)
+        )));
+    }
+    if res.first_bytes("g_f4_pad4096")? != exp_f4 {
+        return Err(EmuError::Assertion(format!(
+            "{target} recovery padded 4096B SET_REPORT(0x0301) failed"
+        )));
+    }
+    if res.first_bytes("bulk_r_zlp_ss")?.len() != 512
+        || res.first_bytes("bulk_r_nozlp_ss")?.len() != 512
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} exact-MPS bulk_r_zlp_ss/nozlp_ss length mismatch"
+        )));
+    }
+    if !res
+        .model
+        .ep0_in_zlp_steps
+        .iter()
+        .any(|s| s == "bulk_r_zlp_ss")
+        || res
+            .model
+            .ep0_in_zlp_steps
+            .iter()
+            .any(|s| s == "bulk_r_nozlp_ss")
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} EP0 IN ZLP mismatch: zlp_steps={:?}",
+            res.model.ep0_in_zlp_steps
         )));
     }
 
@@ -1064,6 +1113,10 @@ fn test4_cold_reset_gating_and_sequence(
         [0xF4, 0xF4, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]
     };
 
+    let mut padded_f4 = vec![0u8; 4096];
+    padded_f4[0] = 0x01;
+    padded_f4[1] = 0xF4;
+
     let script = vec![
         HostStep::control_in("dev_norm", gd(1, 0, 18, 0)),
         HostStep::control_in(
@@ -1243,6 +1296,53 @@ fn test4_cold_reset_gating_and_sequence(
         .copied()
         .filter(|e| e.icount >= ic_pre_cold)
         .collect();
+
+    // Verify D1-02 on boot (both V2 and V3): EP0 config, SETUP TRB, DALEPENA=0x03,
+    // and DEVTEN=0x0C56 all precede DCTL.RUN_STOP=1, and DALEPENA=0xFFFF is never written.
+    let run_stop_pos = res
+        .model
+        .wlog
+        .iter()
+        .position(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC704 && (val & 0x8000_0000) != 0)
+        .ok_or_else(|| {
+            EmuError::Assertion(format!("{target} missing DCTL.RUN_STOP=1 in dwc3_init()"))
+        })?;
+    let pre_run = &res.model.wlog[..run_stop_pos];
+    let has_depstartcfg = pre_run
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC80C && (val & 0x40F) == 0x409);
+    let has_ep0_cfg = pre_run
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC80C && (val & 0x40F) == 0x401);
+    let has_ep1_cfg = pre_run
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC81C && (val & 0x40F) == 0x401);
+    let has_ep0_dalepena = pre_run
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC720 && val == 0x0000_0003);
+    let has_ep0_start = pre_run
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC80C && (val & 0x40F) == 0x406);
+    let has_devten = pre_run
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC708 && val == 0x0000_0C56);
+    let has_dalepena_ffff = res
+        .model
+        .wlog
+        .iter()
+        .any(|&(_, _, bus, ad, val)| bus == 'A' && ad == 0xC720 && val == 0x0000_FFFF);
+    if !has_depstartcfg
+        || !has_ep0_cfg
+        || !has_ep1_cfg
+        || !has_ep0_dalepena
+        || !has_ep0_start
+        || !has_devten
+        || has_dalepena_ffff
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} dwc3_init() pre-RUN_STOP ordering violation: depstartcfg={has_depstartcfg} ep0_cfg={has_ep0_cfg} ep1_cfg={has_ep1_cfg} dalepena03={has_ep0_dalepena} ep0_start={has_ep0_start} devten={has_devten} dalepena_ffff={has_dalepena_ffff}"
+        )));
+    }
 
     if !v3 {
         // Verify Fix 2 on boot: board_init_usb_pll() cleared 0xF00B[1:0] before PLL1 re-lock.
@@ -1681,6 +1781,10 @@ fn test5_active_stream_fc_recovery(
     let slive_addr = sym_u16(syms, "_stream_live")?;
     let alt_aud_addr = sym_u16(syms, "_alt_aud")?;
 
+    let mut padded_f4 = vec![0u8; 4096];
+    padded_f4[0] = 0x01;
+    padded_f4[1] = 0xF4;
+
     let script = vec![
         HostStep::control_in("dev_norm0", gd(1, 0, 18, 0)),
         HostStep::control_in(
@@ -1894,7 +1998,7 @@ fn test5_active_stream_fc_recovery(
             "{target} dev_rec VID:PID={rec_vid:04X}:{rec_pid:04X}, want 345F:0001"
         )));
     }
-    if res.first_bytes("cfg_rec")? != CFG_DESC_RECOVERY {
+    if res.first_bytes("cfg_rec")? != CFG_DESC_RECOVERY_SS {
         return Err(EmuError::Assertion(format!(
             "{target} recovery cfg descriptor mismatch after active-stream 0xFC 0x01"
         )));
@@ -2026,9 +2130,87 @@ fn test6_boot_loop_recovery_guard(
             r16(d3, 10)
         )));
     }
-    if res3.first_bytes("cfg")? != CFG_DESC_RECOVERY {
+    if res3.first_bytes("cfg")? != CFG_DESC_RECOVERY_SS {
         return Err(EmuError::Assertion(format!(
             "{target} boot-loop guard recovery cfg descriptor mismatch"
+        )));
+    }
+
+    // Verify High-Speed recovery config descriptor (34 B, EP 0x84 without SS Companion),
+    // EP9 configuration without STARTTRANSFER, and HS 64 B exact-MPS short EP0 IN ZLP.
+    let mut hs_cfg = if v3 {
+        ChipModelConfig::v3(0)
+    } else {
+        ChipModelConfig::v2(0)
+    };
+    hs_cfg.reenum_flag_addr = Some(spec.reenum_addr);
+    let hs_opts = ProfileOptions {
+        cfg: hs_cfg,
+        max_insns: Some(25_000_000),
+        poison_xram: true,
+        check_invariants: true,
+        check_forbidden_spi: false,
+        check_pin_mux: false,
+        check_canaries: true,
+        check_dwc3_protocol: true,
+        done_grace_insns: 15_000,
+        x3f02_canary: v3,
+        audit_ea0_and_banks: false,
+        bank_shadow_addr: None,
+        max_ea0_limit: None,
+        wait_for_idle_ring: true,
+    };
+    let hs_script = vec![
+        HostStep::control_in("dev_hs_rec", gd(1, 0, 18, 0)),
+        HostStep::control_in(
+            "set_addr_hs_rec",
+            [0x00, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in("cfg_hs_rec", gd(2, 0, 64, 0)),
+        HostStep::control_in(
+            "set_cfg_hs_rec",
+            [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        hid_set_step(
+            "e7_zlp_hs_arm",
+            0x0301,
+            0,
+            &[1, 0xE7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3F, 0],
+        ),
+        HostStep::control_in("bulk_r_zlp_hs", hid_get(0x0303, 0, 4096)),
+    ];
+    let hs_res = run_profile_with_hook(code, flash_bytes, hs_script, hs_opts, move |cpu, _m| {
+        cpu.x[guard_addr..guard_addr + 6].copy_from_slice(&g2);
+    })?;
+    if hs_res.first_bytes("cfg_hs_rec")? != CFG_DESC_RECOVERY_HS {
+        return Err(EmuError::Assertion(format!(
+            "{target} HS recovery cfg descriptor mismatch (got {} B)",
+            hs_res.first_bytes("cfg_hs_rec")?.len()
+        )));
+    }
+    if hs_res.first_bytes("bulk_r_zlp_hs")?.len() != 64
+        || !hs_res
+            .model
+            .ep0_in_zlp_steps
+            .iter()
+            .any(|s| s == "bulk_r_zlp_hs")
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} HS exact-MPS 64B EP0 IN ZLP failed: len={}, zlps={:?}",
+            hs_res.first_bytes("bulk_r_zlp_hs")?.len(),
+            hs_res.model.ep0_in_zlp_steps
+        )));
+    }
+    if !hs_res
+        .model
+        .ep9_cmds
+        .iter()
+        .any(|c| c.op == 1 && ((c.par1 >> 16) & 0xFF) == 7)
+        || hs_res.model.ep9_cmds.iter().any(|c| c.op == 6 || c.op == 7)
+        || (hs_res.model.rega_c720_dalepena & (1 << 9)) == 0
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target} HS recovery EP9 must be configured without STARTTRANSFER"
         )));
     }
     let g3: [u8; 6] = res3.cpu.x[guard_addr..guard_addr + 6]
@@ -2094,6 +2276,10 @@ fn test7_nvs_preserved_across_fw_erase(
     };
     let rec_set =
         |name: &str, p8: [u8; 8]| -> HostStep { hid_set_step(name, 0x0301, 0, &cmd_pkt(true, p8)) };
+
+    let mut padded_f4 = vec![0u8; 4096];
+    padded_f4[0] = 0x01;
+    padded_f4[1] = 0xF4;
 
     let script = vec![
         HostStep::control_in("dev0", gd(1, 0, 18, 0)),

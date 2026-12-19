@@ -22,7 +22,7 @@ use ms213xtool::proto::{
 
 use crate::EmuError;
 use crate::fixtures::{
-    CFG_DESC_RECOVERY, HdmiModeSpec, build_dirty_hdmi20_edid_256, expected_qtab_raster_row,
+    CFG_DESC_RECOVERY_SS, HdmiModeSpec, build_dirty_hdmi20_edid_256, expected_qtab_raster_row,
     expected_qtab_row, gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, make_vs_probe,
     make_vs_probe_q, parse_tlv, r16, r16_be, set_if_req, utf16_desc, uvc_get, uvc_set,
 };
@@ -1589,7 +1589,7 @@ fn check_hid_0xa0_and_recovery(
             "P2.1==0 must boot normal with patched serial".into(),
         ));
     }
-    if res_rec.first_bytes("cfg")? != CFG_DESC_RECOVERY {
+    if res_rec.first_bytes("cfg")? != CFG_DESC_RECOVERY_SS {
         return Err(EmuError::Assertion("recovery CFG mismatch".into()));
     }
     if res_rec.first_bytes("str3")? == utf16_desc("20260105").as_slice() {

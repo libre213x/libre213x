@@ -9,7 +9,7 @@ use clap::Args;
 
 use crate::EmuError;
 use crate::fixtures::{
-    BOS_DESC, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY, DEV_DESC_M1_HS, DEV_DESC_M1_SS,
+    BOS_DESC, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY_SS, DEV_DESC_M1_HS, DEV_DESC_M1_SS,
     DEV_QUAL_DESC_M1, HID_REPORT_ALT, HID_REPORT_VS, SS_DEFAULT_PROBE, cfg_desc_v2,
     code_has_uvc_xu, gd, hid_get, hid_set, make_default_synth_v2_flash, make_vs_probe, r16, r24,
     utf16_desc, uvc_get, uvc_set,
@@ -1163,7 +1163,7 @@ fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
         "345f:0001 dev desc mismatch"
     );
     ensure!(
-        expect_data(&res, "cfg")? == CFG_DESC_RECOVERY,
+        expect_data(&res, "cfg")? == CFG_DESC_RECOVERY_SS,
         "recovery cfg mismatch"
     );
     ensure!(
@@ -1175,7 +1175,7 @@ fn suite4_profile_c_recovery(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuE
         "recovery str3 mismatch"
     );
     ensure!(
-        expect_data(&res, "hid_desc_0")? == &CFG_DESC_RECOVERY[18..27],
+        expect_data(&res, "hid_desc_0")? == &CFG_DESC_RECOVERY_SS[18..27],
         "recovery hid_desc_0 mismatch"
     );
     ensure!(
@@ -1648,14 +1648,22 @@ fn suite5_stress_and_hold_stream(
         .filter(|&&(_, v)| (v & ((1 << 10) | (1 << 12))) != 0)
         .count();
     ensure!(bad_dctl == 0, "DCTL enabled U1/U2 bits");
+    let ep9_cfg_cnt = res_5c
+        .model
+        .ep9_cmds
+        .iter()
+        .filter(|c| c.op == 1 && ((c.par1 >> 16) & 0xFF) == 7)
+        .count();
+    let ep9_start_cnt = res_5c
+        .model
+        .ep9_cmds
+        .iter()
+        .filter(|c| c.op == 6 || c.op == 7)
+        .count();
     ensure!(
-        res_5c.model.ep9_buf_on_start.len() == 2
-            && res_5c
-                .model
-                .ep9_buf_on_start
-                .iter()
-                .all(|b| b.as_slice() == [0u8; 64]),
-        "EP9 DMA_HID_IN_BUF not zeroed on STARTTRANSFER"
+        ep9_cfg_cnt == 2 && ep9_start_cnt == 0 && (res_5c.model.rega_c720_dalepena & (1 << 9)) != 0,
+        "EP9 must run SETEPCONFIG(bInterval_m1=7)+DALEPENA without unsolicited START/UPDATETRANSFER (cfg={ep9_cfg_cnt}, start={ep9_start_cnt}, dalepena=0x{:08X})",
+        res_5c.model.rega_c720_dalepena
     );
 
     let script_5d = vec![
@@ -2140,7 +2148,7 @@ fn suite6_parity(profile_a: &ProfileResult) -> Result<(), EmuError> {
         (0xC11C, &[0x0000_0000]),
         (0xC110, &[0x0000_2000]),
         (0xC700, &[0x0000_0004]),
-        (0xC720, &[0x0000_FFFF]),
+        (0xC720, &[0x0000_0003]),
         (0xC708, &[0x0000_0C56]),
         (0xC2C0, &[0x0102_0000]),
     ];

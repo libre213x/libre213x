@@ -186,14 +186,15 @@ struct dwc3_state {
     uint8_t lpm_u2;
     uint8_t test_mode;
     uint8_t test_mode_nr;
+    uint8_t ep0_zlp;
 #if MS_IS_S_SERIES
-    uint8_t ep0_had_data_stage;
     uint8_t aud_xnr_pending;
 #endif
     uint8_t aud_reconfig_pending;
 #if MS_IS_S_SERIES && MS_UAC_OUT
     uint8_t aud_out_reconfig_pending;
 #endif
+    uint8_t ep0_status_nrdy;
 };
 
 extern __xdata struct dwc3_state dwc;
@@ -231,6 +232,7 @@ void dwc3_audio_out_start(uint16_t cur_uframe) MS_NONBANKED;
 #endif
 void dwc3_hid_in_enable(void) MS_NONBANKED;
 void dwc3_hid_in_disable(void) MS_NONBANKED;
+void dwc3_on_configured(void) MS_NONBANKED;
 void dwc3_disable_all_eps(void) MS_NONBANKED;
 void dwc3_disconnect(void);
 uint8_t dwc3_init(void);

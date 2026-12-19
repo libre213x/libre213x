@@ -924,7 +924,6 @@ impl ChipModelConfig {
         Self {
             is_s_series: true,
             f620_self_clear: true,
-            unarmed_setup: Some(0xFB00),
             codec_i2c: Some(CodecI2cConfig {
                 respond: true,
                 stuck_scl_low: false,
@@ -947,7 +946,6 @@ impl ChipModelConfig {
         Self {
             level: ModelLevel::Model4,
             f620_self_clear: true,
-            unarmed_setup: Some(0xFB00),
             speed: 4,
             gap: 30_000,
             ..Self::default()
@@ -1140,6 +1138,7 @@ pub struct ChipModel {
     pub sao_writes: Vec<(u64, u16, u8)>,
     pub ep9_cmds: Vec<Ep9CmdRec>,
     pub ep0_in_trbs: Vec<(u32, u32)>,
+    pub ep0_in_zlp_steps: Vec<String>,
     pub stuck_pll_status: Option<u8>,
     pub sdram_fills: Vec<SdramFillRec>,
     pub sdram_fill_disables: usize,
@@ -1410,6 +1409,7 @@ impl ChipModel {
             sao_writes: Vec::new(),
             ep9_cmds: Vec::new(),
             ep0_in_trbs: Vec::new(),
+            ep0_in_zlp_steps: Vec::new(),
             stuck_pll_status: None,
             sdram_fills: Vec::new(),
             sdram_fill_disables: 0,
@@ -1492,15 +1492,14 @@ impl ChipModel {
             self.fast_until = 0;
             return;
         }
-        let mut until = match self.next_at {
-            Some(na) => na,
-            None => {
-                if !self.started && (self.rega_c704_dctl & 0x8000_0000) != 0 {
-                    0
-                } else {
-                    u64::MAX
-                }
+        let mut until = if !self.started {
+            if (self.rega_c704_dctl & 0x8000_0000) != 0 {
+                0
+            } else {
+                u64::MAX
             }
+        } else {
+            self.next_at.unwrap_or(u64::MAX)
         };
         if self.cfg.level == ModelLevel::Full {
             if self.irq_stress_active && self.started {
@@ -2074,8 +2073,16 @@ impl ChipModel {
                 let trb_ad = (self.rega_read(0xC814) & 0xFFFF) as usize;
                 let bpl = get_le32(&*self.bm, trb_ad);
                 let sz = get_le32(&*self.bm, trb_ad + 8) & 0xFF_FFFF;
+                let ctl = (self.bm[trb_ad + 12] >> 4) | ((self.bm[trb_ad + 13] & 3) << 4);
                 if sz > 0 {
                     self.ep0_in_trbs.push((bpl, sz));
+                } else if ctl == 5 {
+                    self.ep0_in_zlp_steps.push(
+                        self.cur
+                            .as_ref()
+                            .map(|c| c.name.clone())
+                            .unwrap_or_default(),
+                    );
                 }
             }
 
@@ -2674,13 +2681,16 @@ impl ChipModel {
         if !cpu.insvc.is_empty() {
             return;
         }
-        let Some(next_at) = self.next_at else {
-            if (self.rega_c704_dctl & 0x8000_0000) != 0 && !self.started {
+        if !self.started {
+            if (self.rega_c704_dctl & 0x8000_0000) != 0 {
                 self.started = true;
                 self.next_at = Some(cpu.icount + 200_000);
                 self.push_events(vec![0x101]);
                 self.push_events(vec![0x201]);
             }
+            return;
+        }
+        let Some(next_at) = self.next_at else {
             return;
         };
         if cpu.icount < next_at {
@@ -3527,7 +3537,7 @@ impl ChipModel {
                             cpu.x[0xF00B],
                             cpu.x[0xF00C],
                         ));
-                        if self.cfg.unarmed_setup.is_none()
+                        if !is_s
                             && (val & 0x01) != 0
                             && !self.force_otg_stall
                             && (cpu.x[0xF003] & 0xFC) == 0xFC

@@ -14,7 +14,8 @@ extern const __code uint8_t DEV_DESC_HS_INIT[18];
 extern const __code uint8_t CFG_DESC_LZ[CFG_DESC_LZ_LEN];
 extern __xdata uint8_t cfg_desc_buf[CFG_DESC_BUF_LEN];
 
-#define CFG_DESC_RECOVERY           (&cfg_desc_buf[USB_DESC_TAIL_OFS + USB_TAIL_CFG_RECOVERY_OFS])
+#define CFG_DESC_RECOVERY_SS        (&cfg_desc_buf[USB_DESC_TAIL_OFS + USB_TAIL_CFG_RECOVERY_SS_OFS])
+#define CFG_DESC_RECOVERY_HS        (&cfg_desc_buf[USB_DESC_TAIL_OFS + USB_TAIL_CFG_RECOVERY_HS_OFS])
 #define HID_REPORT_VS               (&cfg_desc_buf[USB_DESC_TAIL_OFS + USB_TAIL_HID_VS_OFS])
 #define BOS_DESC                    (&cfg_desc_buf[USB_DESC_TAIL_OFS + USB_TAIL_BOS_OFS])
 #define DEV_QUAL_DESC               (&cfg_desc_buf[USB_DESC_TAIL_OFS + USB_TAIL_DEV_QUAL_OFS])
