@@ -57,7 +57,7 @@ Use this table to match USB descriptors and HID framing to each chip:
 Two important protocol details apply during identification:
 
 - **Never send Report 0 to S-series or `345f:0001` devices**: Stock V3 firmware (`345f:2132`, `345f:2133`) and `345f:0001` recovery route `wValue != 0x0301` directly to `flash_write(0)` and corrupt SPI flash. Both `ms213xtool` and the WebHID interface inspect descriptor length first and refuse Report 0 on S-series and `345f:0001` PIDs.
-- **Custom vendor PIDs**: Some boards override the USB VID/PID in the 48-byte `3C C3` flash header (`0x04..0x07`). If `ms213xtool list` does not show the device under `345f:*`, pass `--vid <HEX> --pid <HEX>` to `ms213xtool status`.
+- **Custom vendor PIDs**: Some boards override the USB VID/PID in the 48-byte `3C C3` flash header (`0x04..0x07`). Known OEM IDs such as UGREEN UG307-95348 (`2b89:5348`, MS2130S) are built into `ms213xtool`, `71-libre213x.rules`, and WebHID. For other custom VID/PIDs, pass `--vid <HEX> --pid <HEX>` to `ms213xtool status`.
 
 ### 3. External Connectors (QFN-64 vs LQFP-100)
 
@@ -77,6 +77,12 @@ Before concluding a board is defective or misidentified, check for these two tra
 
 - **USB 2.0-only cable, adapter, or port**: All four MS213x chips use a Synopsys DWC3 USB 3.0/2.0 controller and fall back to 480 Mbps High-Speed when plugged into a USB 2.0 port, a USB 2.0 hub, or a USB-C charge/2.0-only cable lacking SuperSpeed wires. At 480 Mbps, uncompressed `1920x1080@60` YUY2, NV12, and RGB24 exceed the ~35 MB/s USB 2.0 bulk limit, so UVC descriptors restrict high-resolution modes to MJPEG or lower frame rates. Always verify `5000 Mbps (USB 3.x SuperSpeed)` in `ms213xtool doctor` or `bcdUSB 3.00` / `3.20` in `lsusb -v`.
 - **Spoofed `534d:2109` (MS2109 / MS2106) and USB-2.0-only clones**: Many low-cost HDMI capture dongles are sold as "USB 3.0" (sometimes with a blue Type-A insert) while actually containing an MS2109 or MS2106 (`534d:2109`, V1 silicon, `CHIP_ID` `A7`/`C7`/`D7 10 9A` at `0xF800`) or another USB-2.0-only bridge. MS2109 boots from an I2C EEPROM rather than SPI NOR flash, enumerates strictly at 480 Mbps (`bcdUSB 2.00`) even on verified USB 3.0 ports, and is **not supported** by `libre213x`. If `ms213xtool list` reports `534d:2109` or `MS2109`, or `ms213xtool status` reports family `v1`, do not attempt to flash `libre213x` firmware.
+
+### 5. Host Controller Quirks and Manual Recovery Replug
+
+- **Raspberry Pi 3B / Zero 2W (`dwc2` `< 4 B` IN DMA bug)**: On Linux 6.6+, the Broadcom `dwc2` host controller appends garbage bytes up to a 4-byte boundary on 2-byte UVC Processing Unit `GET_DEF`/`GET_MIN`/`GET_MAX` transfers, clamping Brightness/Contrast/Saturation/Hue to extremes and inverting or swapping colors. Reset the controls explicitly with `v4l2-ctl --set-ctrl=brightness=50,contrast=50,saturation=50,hue=50`.
+- **Raspberry Pi 4 (VIA VL805 xHCI)**: Update the VL805 EEPROM (`rpi-eeprom-update`), run Linux `>= 5.15.179` or `6.14+` (which includes the `XHCI_TRB_OVERFETCH` fix for VL805 endpoint stalls), and use a powered USB 3.0 hub if 5V rail sag triggers `SET_ADDRESS` `-71` or YUY2 `-75` errors.
+- **HDMI 5V back-power during manual recovery replug**: Connected HDMI sources can back-power the MS213x through the HDMI 5V rail and keep internal SRAM alive after USB is unplugged. When performing a manual power-cycle or Mask ROM strap recovery, unplug both USB and HDMI cables for several seconds before reconnecting.
 
 ## Verified Board Catalog
 

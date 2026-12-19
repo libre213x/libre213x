@@ -145,6 +145,16 @@ pub const KNOWN_DEVICES: &[KnownDevice] = &[
         name: "MS2130S",
     },
     KnownDevice {
+        vid: 0x2B89,
+        pid: 0x5348,
+        model: Some(ChipModel::Ms2130s),
+        family_hint: Some(ChipFamily::V3),
+        default_interface: 4,
+        is_hid_only: false,
+        is_s_series: true,
+        name: "MS2130S (UGREEN UG307-95348)",
+    },
+    KnownDevice {
         vid: 0x345F,
         pid: 0x2133,
         model: Some(ChipModel::Ms2131s),
@@ -207,7 +217,7 @@ pub fn lookup_known_device(vid: u16, pid: u16) -> Option<&'static KnownDevice> {
 pub const fn is_s_series_pid(vid: u16, pid: u16) -> bool {
     matches!(
         (vid, pid),
-        (0x345F, 0x2132) | (0x345F, 0x2133) | (0x345F, 0x0001)
+        (0x345F, 0x2132) | (0x345F, 0x2133) | (0x345F, 0x0001) | (0x2B89, 0x5348)
     )
 }
 
@@ -224,7 +234,7 @@ pub const fn pid_to_target_id(vid: u16, pid: u16) -> Option<u8> {
     match (vid, pid) {
         (0x345F, 0x2130) => Some(0x30),
         (0x345F, 0x2131) => Some(0x31),
-        (0x345F, 0x2132) => Some(0x32),
+        (0x345F, 0x2132) | (0x2B89, 0x5348) => Some(0x32),
         (0x345F, 0x2133) => Some(0x33),
         _ => None,
     }
@@ -325,11 +335,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_devices_has_all_eight_vid_pids() {
-        assert_eq!(KNOWN_DEVICES.len(), 8);
+    fn known_devices_has_all_nine_vid_pids() {
+        assert_eq!(KNOWN_DEVICES.len(), 9);
         assert!(is_s_series_pid(0x345F, 0x2132));
         assert!(is_s_series_pid(0x345F, 0x2133));
         assert!(is_s_series_pid(0x345F, 0x0001));
+        assert!(is_s_series_pid(0x2B89, 0x5348));
         assert!(!is_s_series_pid(0x345F, 0x2130));
         assert!(!is_s_series_pid(0x345F, 0x2131));
         assert!(!is_s_series_pid(0x534D, 0x2130));
@@ -340,6 +351,7 @@ mod tests {
         assert!(is_hid_only_pid(0x534D, 0x2130));
         assert!(is_hid_only_pid(0x534D, 0x2131));
         assert!(!is_hid_only_pid(0x345F, 0x2133));
+        assert!(!is_hid_only_pid(0x2B89, 0x5348));
 
         let shared = lookup_known_device(0x345F, 0x0001).unwrap();
         assert_eq!(shared.model, None);
@@ -353,9 +365,15 @@ mod tests {
         assert!(rom2131.is_hid_only);
         assert!(!rom2131.is_s_series);
 
+        let ugreen = lookup_known_device(0x2B89, 0x5348).unwrap();
+        assert_eq!(ugreen.model, Some(ChipModel::Ms2130s));
+        assert_eq!(ugreen.family_hint, Some(ChipFamily::V3));
+        assert!(ugreen.is_s_series);
+
         assert_eq!(pid_to_target_id(0x345F, 0x2130), Some(0x30));
         assert_eq!(pid_to_target_id(0x345F, 0x2131), Some(0x31));
         assert_eq!(pid_to_target_id(0x345F, 0x2132), Some(0x32));
+        assert_eq!(pid_to_target_id(0x2B89, 0x5348), Some(0x32));
         assert_eq!(pid_to_target_id(0x345F, 0x2133), Some(0x33));
         assert_eq!(pid_to_target_id(0x345F, 0x0001), None);
         assert_eq!(pid_to_target_id(0x534D, 0x2131), None);

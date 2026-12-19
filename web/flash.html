@@ -9,6 +9,7 @@
 body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
 progress { width: 100%; }
 pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; overflow: auto; white-space: pre-wrap; }
+pre.cmd { height: auto; }
 </style>
 </head>
 <body>
@@ -23,6 +24,13 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 <p><button id="btn-flash" type="button" disabled>Flash</button> <button id="btn-backup" type="button" disabled>Backup only</button></p>
 <progress id="progress" value="0" max="100"></progress>
 <pre id="log"></pre>
+<details>
+<summary>Linux Browser HID setup (udev)</summary>
+<p>The browser needs udev access to <code>/dev/hidraw*</code>. A manual <code>chmod</code> does not survive recovery reconnect or the browser permission cache. Install the rule, reload, and replug:</p>
+<pre class="cmd">sudo curl -fsSL https://raw.githubusercontent.com/libre213x/libre213x/main/host/udev/71-libre213x.rules -o /etc/udev/rules.d/71-libre213x.rules
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</pre>
+<p>Then unplug and replug the dongle (or use the <code>ms213xtool</code> CLI from Releases).</p>
+</details>
 <div id="release-notes" hidden></div>
 <script type="module" src="js/app.js"></script>
 </body>

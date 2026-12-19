@@ -67,6 +67,18 @@ function checkCompat(imgInfo, devInfo) {
   }
 }
 
+function hasLegacyRecoveryOnUnix(device) {
+  if (!device || device.isRecoveryMode()) return false;
+  const ua = (globalThis.navigator && globalThis.navigator.userAgent) || '';
+  if (/Windows/i.test(ua)) return false;
+  const cfg = device.info && device.info.openCfg;
+  if (!cfg) return true;
+  const major = Number(cfg.fwMajor || 0);
+  const minor = Number(cfg.fwMinor || 0);
+  const patch = Number((device.info.openCfg2 && device.info.openCfg2.fwPatch) || 0);
+  return major === 0 && (minor < 7 || (minor === 7 && patch < 2));
+}
+
 function updateUI() {
   const btnConnect = $('btn-connect');
   const devStatus = $('device-status');
@@ -130,15 +142,20 @@ function updateUI() {
   const fwWarn = $('fw-warning');
   if (fwWarn) {
     fwWarn.textContent = '';
+    const notes = [];
     if (state.imageInfo && !state.imageError && !state.imageInfo.mscf) {
+      notes.push('Not a libre213x image (no MSCF block). Fine if restoring a stock backup.');
+    }
+    if (hasLegacyRecoveryOnUnix(state.device)) {
+      notes.push(
+        'Stock and libre213x < v0.7.2 recovery mode (345f:0001) lacks a HID Interrupt IN endpoint, so Linux/macOS browsers cannot reconnect after entering recovery. Backup works here, or use ms213xtool CLI for the first flash to v0.7.2 (Browser HID works on Windows from stock, and on all OSes from v0.7.2+).'
+      );
+    }
+    if (notes.length > 0) {
       const b = document.createElement('b');
       b.textContent = 'Warning: ';
       fwWarn.appendChild(b);
-      fwWarn.appendChild(
-        document.createTextNode(
-          'Not a libre213x image (no MSCF block). Fine if restoring a stock backup.'
-        )
-      );
+      fwWarn.appendChild(document.createTextNode(notes.join(' ')));
       fwWarn.hidden = false;
     } else {
       fwWarn.hidden = true;

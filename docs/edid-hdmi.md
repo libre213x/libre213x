@@ -298,8 +298,8 @@ When downstream DDC cloning is disabled or unavailable, firmware serves a compil
 
 | Build Option | LPCM Audio | Speaker Mask | Block 1 Checksum |
 |---|---|---|---|
-| Default | 2ch LPCM (`0x09`) | `0x01` | `0x44` |
-| `-Duac_6ch=true` | 6ch LPCM (`0x0D`) | 5.1 (`0x0F`) | `0x32` |
+| Default | 2ch LPCM (`0x09`) | `0x01` | `0x97` |
+| `-Duac_6ch=true` | 6ch LPCM (`0x0D`) | 5.1 (`0x0F`) | `0x85` |
 
 ### HPD and SCDC Reset
 

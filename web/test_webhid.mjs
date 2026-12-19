@@ -113,10 +113,12 @@ import {
   encodeWriteSfr,
   getPartialPrivacyWarning,
   getPrivacyScope,
+  isSSeriesPid,
   isSfrReadable,
   isSfrWritable,
   isStrictlyReadOnlyPayload,
   parseEdid,
+  pidToTargetId,
   prepareRuntimeEdid,
   sha256Hex,
   validateFlashReport,
@@ -1763,7 +1765,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
   assert.equal(fs.existsSync(path.join(webDir, 'style.css')), false);
   assert.equal(fs.existsSync(path.join(webDir, 'color_comparison_ms2131s.png')), false);
   assert.ok(indexHtml.trimEnd().split('\n').length <= 35, 'index.html too long');
-  assert.ok(flashHtml.trimEnd().split('\n').length <= 30, 'flash.html too long');
+  assert.ok(flashHtml.trimEnd().split('\n').length <= 40, 'flash.html too long');
 
   // Index links and Bellard-style features order (no "WebHID" wording)
   for (const linkText of [
@@ -3564,6 +3566,22 @@ test('webhid & app: stock 345f:0001 4095B Report 1 padding and empty recovery pi
   unprefixed.set([0xB5, 0x1F, 0xC0, 0x34, 0x5F, 0x21, 0x31, 0x00], 0);
   const rxUnprefixed = extractFeaturePayload(new DataView(unprefixed.buffer), 1, 8, 4095);
   assert.deepEqual(Array.from(rxUnprefixed), [0xB5, 0x1F, 0xC0, 0x34, 0x5F, 0x21, 0x31, 0x00]);
+
+  // Windows Chrome WebHID unprefixed 4095 B reply whose payload byte 0 is 0x01 MUST NOT strip byte 0!
+  const unprefixedStartsWith1 = new Uint8Array(4095);
+  unprefixedStartsWith1.set([0x01, 0xB5, 0x1F, 0xC0, 0x34, 0x5F, 0x21, 0x31], 0);
+  const rxStartsWith1 = extractFeaturePayload(new DataView(unprefixedStartsWith1.buffer), 1, 8, 4095);
+  assert.deepEqual(Array.from(rxStartsWith1), [0x01, 0xB5, 0x1F, 0xC0, 0x34, 0x5F, 0x21, 0x31]);
+
+  // Prefixed 4096 B reply (declaredReportLen + 1 with leading reportId=1) DOES strip byte 0.
+  const prefixed4096 = new Uint8Array(4096);
+  prefixed4096.set([0x01, 0xB5, 0xFF, 0x00, 0xA7, 0x13, 0x0A, 0x00, 0x00], 0);
+  const rxPrefixed4096 = extractFeaturePayload(new DataView(prefixed4096.buffer), 1, 8, 4095);
+  assert.deepEqual(Array.from(rxPrefixed4096), [0xB5, 0xFF, 0x00, 0xA7, 0x13, 0x0A, 0x00, 0x00]);
+
+  // UGREEN UG307-95348 (2b89:5348) is recognized as S-series MS2130S (Report 0 refused).
+  assert.equal(isSSeriesPid(0x2B89, 0x5348), true);
+  assert.equal(pidToTargetId(0x2B89, 0x5348), TARGET_MS2130S);
   await tr.close();
 
   // Reject 4095 B Report 1 if IDs 2 and 3 are not both present.

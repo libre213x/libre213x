@@ -144,6 +144,7 @@ export const WEBHID_FILTERS = Object.freeze([
   { vendorId: MACROSILICON_VID, productId: 0x0001 },
   { vendorId: MACROSILICON_ROM_VID, productId: 0x2130 },
   { vendorId: MACROSILICON_ROM_VID, productId: 0x2131 },
+  { vendorId: 0x2B89, productId: 0x5348 },
 ]);
 
 export const WEBHID_RECOVERY_FILTERS = Object.freeze([
@@ -264,6 +265,14 @@ export function extractFeaturePayload(dv, reportId, expectedLen, declaredReportL
   if (!dv || typeof dv.byteLength !== 'number') {
     throw new Error('Invalid DataView from receiveFeatureReport');
   }
+  if (declaredReportLen > expectedLen) {
+    if (dv.byteLength === declaredReportLen + 1 && dv.getUint8(0) === reportId) {
+      return new Uint8Array(dv.buffer, dv.byteOffset + 1, expectedLen).slice();
+    }
+    if (dv.byteLength === declaredReportLen) {
+      return new Uint8Array(dv.buffer, dv.byteOffset, expectedLen).slice();
+    }
+  }
   if (dv.byteLength === expectedLen + 1 && dv.getUint8(0) === reportId) {
     return new Uint8Array(dv.buffer, dv.byteOffset + 1, expectedLen).slice();
   }
@@ -274,9 +283,6 @@ export function extractFeaturePayload(dv, reportId, expectedLen, declaredReportL
     return new Uint8Array(dv.buffer, dv.byteOffset + 1, expectedLen).slice();
   }
   if (dv.byteLength > expectedLen && reportId === 0) {
-    return new Uint8Array(dv.buffer, dv.byteOffset, expectedLen).slice();
-  }
-  if (declaredReportLen > expectedLen && dv.byteLength === declaredReportLen) {
     return new Uint8Array(dv.buffer, dv.byteOffset, expectedLen).slice();
   }
   throw new Error(

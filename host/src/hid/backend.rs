@@ -42,8 +42,8 @@ pub(crate) fn is_vendor_hid_interface(interface_number: i32, usage_page: u16) ->
         return false;
     }
     // When usage_page is unreported (0), allow only known MacroSilicon HID interfaces:
-    // normal-mode IF 4, recovery/HID-only IF 0, or unknown (-1).
-    interface_number <= 0 || interface_number == 4
+    // normal-mode IF 4 or IF 5 (MS_UAC_OUT), recovery/HID-only IF 0, or unknown (-1).
+    matches!(interface_number, -1 | 0 | 4 | 5)
 }
 
 fn usage_page_rank(usage_page: u16) -> u8 {
@@ -1397,7 +1397,8 @@ mod tests {
         assert!(is_vendor_hid_interface(-1, 0));
         assert!(is_vendor_hid_interface(0, 0));
         assert!(is_vendor_hid_interface(4, 0));
-        for iface in [1, 2, 3, 5, 6] {
+        assert!(is_vendor_hid_interface(5, 0));
+        for iface in [1, 2, 3, 6] {
             assert!(!is_vendor_hid_interface(iface, 0));
         }
 

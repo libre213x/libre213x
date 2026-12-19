@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Non-root USB and hidraw access for MacroSilicon MS213x capture chips
-# (345f:2130..2133 and 345f:0001 recovery bootloader).
+# (345f:2130..2133, 345f:0001 recovery, 534d:2130/2131/2109 ROM/V1, and 2b89:5348 OEM MS2130S).
 # Must sort before 73-seat-late.rules for TAG+="uaccess".
 
 ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="345f", ATTR{idProduct}=="213[0-3]", MODE="0660", TAG+="uaccess"
 ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="345f", ATTR{idProduct}=="0001", MODE="0660", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="534d", ATTR{idProduct}=="213[01]", MODE="0660", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="534d", ATTR{idProduct}=="2109", MODE="0660", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2b89", ATTR{idProduct}=="5348", MODE="0660", TAG+="uaccess"
 ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="213[0-3]", MODE="0660", TAG+="uaccess"
 ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="0001", MODE="0660", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="213[01]", MODE="0660", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", MODE="0660", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2b89", ATTRS{idProduct}=="5348", MODE="0660", TAG+="uaccess"

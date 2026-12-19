@@ -9,6 +9,7 @@
 body { max-width: 640px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
 fieldset { margin: 1em 0; }
 pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; overflow: auto; white-space: pre-wrap; }
+pre.cmd { height: auto; }
 .privacy-banner { border: 3px solid #b00000; background: #fff0b3; color: #7a0000; font-weight: bold; padding: 10px 12px; margin: 10px 0; }
 </style>
 </head>
@@ -325,6 +326,13 @@ pre { border: 1px solid #999; background: #fafafa; padding: 8px; height: 220px; 
 </details>
 
 <pre id="log"></pre>
+<details>
+<summary>Linux Browser HID setup (udev)</summary>
+<p>The browser needs udev access to <code>/dev/hidraw*</code>. Install the rule, reload, and replug:</p>
+<pre class="cmd">sudo curl -fsSL https://raw.githubusercontent.com/libre213x/libre213x/main/host/udev/71-libre213x.rules -o /etc/udev/rules.d/71-libre213x.rules
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</pre>
+<p>Then unplug and replug the dongle (or use the <code>ms213xtool</code> CLI from Releases).</p>
+</details>
 <script type="module" src="js/config_app.js"></script>
 </body>
 </html>

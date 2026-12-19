@@ -229,7 +229,7 @@ fn build_device_info(dev: &nusb::DeviceInfo, iface: u8) -> DeviceInfo {
 }
 
 /// Discover unclaimed MacroSilicon USB HID interfaces (`bInterfaceClass == 0x03`,
-/// interface `0` or `4`, no kernel driver bound on Linux) without opening any USB device.
+/// interface `0`, `4`, or `5`, no kernel driver bound on Linux) without opening any USB device.
 pub fn discover_usbfs_devices(
     custom_vid: Option<u16>,
     custom_pid: Option<u16>,

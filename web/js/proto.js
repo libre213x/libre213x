@@ -288,6 +288,7 @@ export const KNOWN_DEVICES = Object.freeze([
   { vid: 0x345F, pid: 0x2130, model: 'MS2130', familyHint: ChipFamily.V2, isHidOnly: false, isSSeries: false },
   { vid: 0x345F, pid: 0x2131, model: 'MS2131', familyHint: ChipFamily.V2, isHidOnly: false, isSSeries: false },
   { vid: 0x345F, pid: 0x2132, model: 'MS2130S', familyHint: ChipFamily.V3, isHidOnly: false, isSSeries: true },
+  { vid: 0x2B89, pid: 0x5348, model: 'MS2130S', familyHint: ChipFamily.V3, isHidOnly: false, isSSeries: true },
   { vid: 0x345F, pid: 0x2133, model: 'MS2131S', familyHint: ChipFamily.V3, isHidOnly: false, isSSeries: true },
   { vid: 0x345F, pid: 0x0001, model: null, familyHint: null, isHidOnly: true, isSSeries: true },
   { vid: 0x534D, pid: 0x2130, model: 'MS213x ROM (V2)', familyHint: ChipFamily.V2, isHidOnly: true, isSSeries: false },
@@ -302,7 +303,10 @@ export function lookupKnownDevice(vid, pid) {
 // Returns true for S-series (V3) or shared 345f:0001 where Report ID 0 falls
 // through to flash_write() in stock firmware and must NEVER be transmitted.
 export function isSSeriesPid(vid, pid) {
-  return vid === 0x345F && (pid === 0x2132 || pid === 0x2133 || pid === 0x0001);
+  return (
+    (vid === 0x345F && (pid === 0x2132 || pid === 0x2133 || pid === 0x0001)) ||
+    (vid === 0x2B89 && pid === 0x5348)
+  );
 }
 
 export function isHidOnlyPid(vid, pid) {
@@ -313,6 +317,7 @@ export function isHidOnlyPid(vid, pid) {
 }
 
 export function pidToTargetId(vid, pid) {
+  if (vid === 0x2B89 && pid === 0x5348) return TARGET_MS2130S;
   if (vid !== 0x345F) return null;
   if (pid === 0x2130) return TARGET_MS2130;
   if (pid === 0x2131) return TARGET_MS2131;
