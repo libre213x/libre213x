@@ -312,14 +312,7 @@ jobs:
 
           ### Host CLI (`ms213xtool`)
 
-          Prebuilt binaries for Linux, macOS, and Windows (x86_64 and ARM64):
-
-          - `ms213xtool-*-linux-x86_64.tar.xz` (includes `71-libre213x.rules`)
-          - `ms213xtool-*-linux-aarch64.tar.xz` (Raspberry Pi / ARM64 Linux, includes `71-libre213x.rules`)
-          - `ms213xtool-*-macos-arm64.tar.xz` (Apple Silicon)
-          - `ms213xtool-*-macos-x86_64.tar.xz` (Intel Mac)
-          - `ms213xtool-*-windows-x86_64.zip`
-          - `ms213xtool-*-windows-arm64.zip`
+          Prebuilt binaries for Linux, macOS, and Windows (x86_64 and ARM64) are attached below, or install with `cargo install ms213xtool`.
 
           ### Other assets
           EOF
