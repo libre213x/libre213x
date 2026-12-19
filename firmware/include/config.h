@@ -141,7 +141,7 @@
 #define MS_FW_VER_MINOR         7U
 #endif
 #ifndef MS_FW_VER_PATCH
-#define MS_FW_VER_PATCH         1U
+#define MS_FW_VER_PATCH         2U
 #endif
 
 #ifndef MS_NOSIG_MODE_DEFAULT
