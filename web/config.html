@@ -327,11 +327,10 @@ pre.cmd { height: auto; }
 
 <pre id="log"></pre>
 <details>
-<summary>Linux Browser HID setup (udev)</summary>
-<p>The browser needs udev access to <code>/dev/hidraw*</code>. Install the rule, reload, and replug:</p>
+<summary>Linux udev rule</summary>
 <pre class="cmd">sudo curl -fsSL https://raw.githubusercontent.com/libre213x/libre213x/main/host/udev/71-libre213x.rules -o /etc/udev/rules.d/71-libre213x.rules
 sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</pre>
-<p>Then unplug and replug the dongle (or use the <code>ms213xtool</code> CLI from Releases).</p>
+<p>Replug the dongle after installing.</p>
 </details>
 <script type="module" src="js/config_app.js"></script>
 </body>

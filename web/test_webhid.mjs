@@ -1817,7 +1817,7 @@ test('ui: pure Web 1.0 integrity, ASCII, no dark theme, no browser brands across
     [
       'flash.html',
       flashHtml,
-      '<hr>\n<p>Back up or flash firmware over USB. Works on stock and libre213x.</p>',
+      '<hr>\n<p><b>Experimental:</b> Browser backup and flasher. Use <a href="https://github.com/libre213x/libre213x/releases">ms213xtool</a> (<code>cargo install ms213xtool</code>) on Linux/macOS.</p>',
     ],
     [
       'config.html',

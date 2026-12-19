@@ -16,8 +16,7 @@ pre.cmd { height: auto; }
 <h1>libre213x flasher</h1>
 <p><a href="index.html">Home</a> | <b>Flasher</b> | <a href="config.html">Config</a> | <a href="patch.html">Patcher</a> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">Source Code</a></p>
 <hr>
-<p>Back up or flash firmware over USB. Works on stock and libre213x.</p>
-<p><b>Experimental:</b> Browser flashing is provided as-is. On Linux and macOS, prefer the tested <a href="https://github.com/libre213x/libre213x/releases">ms213xtool CLI</a> (or <code>cargo install ms213xtool</code>).</p>
+<p><b>Experimental:</b> Browser backup and flasher. Use <a href="https://github.com/libre213x/libre213x/releases">ms213xtool</a> (<code>cargo install ms213xtool</code>) on Linux/macOS.</p>
 <p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
 <p id="release-row" hidden><label for="release-version">Release:</label> <select id="release-version" disabled></select> <label for="release-select">Image:</label> <select id="release-select" disabled></select> <span id="release-status"></span></p>
 <p><label for="file-input">Or local .bin:</label> <input id="file-input" type="file" accept=".bin"> <span id="image-status"></span></p>
@@ -26,11 +25,10 @@ pre.cmd { height: auto; }
 <progress id="progress" value="0" max="100"></progress>
 <pre id="log"></pre>
 <details>
-<summary>Linux Browser HID setup (udev)</summary>
-<p>The browser needs udev access to <code>/dev/hidraw*</code>. A manual <code>chmod</code> does not survive recovery reconnect or the browser permission cache. Install the rule, reload, and replug:</p>
+<summary>Linux udev rule</summary>
 <pre class="cmd">sudo curl -fsSL https://raw.githubusercontent.com/libre213x/libre213x/main/host/udev/71-libre213x.rules -o /etc/udev/rules.d/71-libre213x.rules
 sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</pre>
-<p>Then unplug and replug the dongle (or use the <code>ms213xtool</code> CLI from Releases).</p>
+<p>Replug the dongle after installing.</p>
 </details>
 <div id="release-notes" hidden></div>
 <script type="module" src="js/app.js"></script>
