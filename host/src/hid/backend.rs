@@ -16,16 +16,18 @@ use hidapi::{HidApi, HidDevice};
 use crate::proto::ProtoError;
 use crate::proto::chip::{is_hid_only_pid, is_s_series_pid, lookup_known_device};
 use crate::proto::wire::{
-    BULK_REPORT_ID, BULK_REPORT_LEN, DescriptorInfo, FEATURE_REPORT_LEN, Framing,
-    OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OSD_LIVE_REPORT2_ID,
-    OSD_LIVE_REPORT2_LEN, PAYLOAD_LEN, ReadOnlyCmd, bulk_report3_wire_len,
-    classify_report_descriptor, encode_feature_report, validate_bulk_arm_report,
-    validate_flash_report, validate_xfer8_report,
+    BULK_REPORT_ID, BULK_REPORT_LEN, DescriptorInfo, FEATURE_REPORT_LEN, Framing, PAYLOAD_LEN,
+    ReadOnlyCmd, classify_report_descriptor, encode_feature_report, validate_bulk_arm_report,
 };
 
 use crate::hid::lock::{DEVICE_LOCK_TIMEOUT, DeviceLock};
+#[cfg(target_os = "linux")]
+use crate::hid::transport::read_sysfs_text;
 use crate::hid::transport::{
-    DeviceBackend, DeviceInfo, DeviceSelector, Transport, TransportError, TransportKind,
+    DeviceBackend, DeviceInfo, DeviceSelector, OsdBulkTarget, Transport, TransportError,
+    TransportKind, apply_descriptor_info, clean_opt_string, matches_id_filter,
+    prepare_osd_bulk_report, prepare_unshifted_read_arm, require_bulk_report3_wire_len,
+    validate_bulk_write_args, validate_flash_cmd_report, validate_xfer8_call,
 };
 use crate::hid::usbfs::{
     UsbfsTransport, discover_usbfs_devices, normalize_feature_reply, probe_report_descriptor,
@@ -87,12 +89,6 @@ pub(crate) fn prefer_vendor_usage_page(mut candidates: Vec<DeviceInfo>) -> Vec<D
     candidates
 }
 
-fn clean_opt_string(s: Option<&str>) -> Option<String> {
-    s.map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned)
-}
-
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_hid_phys_from_uevent(text: &str) -> Option<String> {
     for line in text.lines() {
@@ -106,14 +102,6 @@ fn parse_hid_phys_from_uevent(text: &str) -> Option<String> {
         }
     }
     None
-}
-
-#[cfg(target_os = "linux")]
-fn read_sysfs_text(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 #[cfg(target_os = "linux")]
@@ -163,28 +151,6 @@ fn enrich_hidraw_from_sysfs(
     _dev_path: &str,
 ) -> (Option<u8>, Option<u8>, Option<String>, Option<String>) {
     (None, None, None, None)
-}
-
-fn matches_id_filter(
-    vid: u16,
-    pid: u16,
-    known_present: bool,
-    custom_vid: Option<u16>,
-    custom_pid: Option<u16>,
-    hid_only_only: bool,
-) -> bool {
-    let custom_matches =
-        || custom_vid.is_none_or(|v| v == vid) && custom_pid.is_none_or(|p| p == pid);
-    if hid_only_only {
-        if is_hid_only_pid(vid, pid) {
-            return custom_matches();
-        }
-        return (custom_vid.is_some() || custom_pid.is_some()) && custom_matches();
-    }
-    if custom_vid.is_some() || custom_pid.is_some() {
-        return custom_matches();
-    }
-    known_present
 }
 
 fn collect_candidates(
@@ -394,10 +360,7 @@ where
     let desc = desc_fn(&device)?;
     let dinfo = classify_report_descriptor(&desc, info.vid, info.pid)?;
 
-    info.descriptor_len = Some(dinfo.len);
-    info.framing = Some(dinfo.framing);
-    info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
-    info.descriptor_error = None;
+    apply_descriptor_info(&mut info, dinfo);
 
     Ok((device, info, dinfo))
 }
@@ -610,10 +573,7 @@ impl HidTransport {
         let dinfo = classify_report_descriptor(&desc[..desc_len], node.vid, node.pid)?;
 
         let mut info = node.clone();
-        info.descriptor_len = Some(dinfo.len);
-        info.framing = Some(dinfo.framing);
-        info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
-        info.descriptor_error = None;
+        apply_descriptor_info(&mut info, dinfo);
 
         Self::from_opened(device, info, dinfo, device_lock)
     }
@@ -688,13 +648,13 @@ impl Transport for HidTransport {
         &mut self,
         report: &[u8; FEATURE_REPORT_LEN],
     ) -> Result<[u8; FEATURE_REPORT_LEN], TransportError> {
-        validate_xfer8_report(report, self.info.vid, self.info.pid, self.framing)?;
-        if self.unshifted_report1 && matches!(report[1], OP_READ_FLASH_8 | OP_READ_FLASH_BURST) {
-            return Err(TransportError::Hid(
-                "0xF5/0xF7 clobber byte 0 on unshifted Report 1 firmware; use read_flash_8_unshifted"
-                    .into(),
-            ));
-        }
+        validate_xfer8_call(
+            report,
+            &self.info,
+            self.framing,
+            self.unshifted_report1,
+            false,
+        )?;
 
         self.send_and_recv_8_unlocked(report)
     }
@@ -704,13 +664,12 @@ impl Transport for HidTransport {
         arm_report: &[u8; FEATURE_REPORT_LEN],
         buf: &mut [u8; BULK_REPORT_LEN],
     ) -> Result<usize, TransportError> {
-        if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
-            return Err(TransportError::UnsupportedBulkRead);
-        }
-        let wire_len = self
-            .report3_payload_len
-            .and_then(bulk_report3_wire_len)
-            .ok_or(TransportError::UnsupportedBulkRead)?;
+        let wire_len = require_bulk_report3_wire_len(
+            self.framing,
+            self.has_bulk_report3,
+            self.report3_payload_len,
+            TransportError::UnsupportedBulkRead,
+        )?;
         let armed_len = usize::from(validate_bulk_arm_report(
             arm_report,
             self.info.vid,
@@ -736,16 +695,7 @@ impl Transport for HidTransport {
     }
 
     fn send_flash_cmd(&mut self, report: &[u8; FEATURE_REPORT_LEN]) -> Result<(), TransportError> {
-        validate_flash_report(
-            report,
-            self.info.vid,
-            self.info.pid,
-            self.framing,
-            self.info.family_guess,
-        )?;
-        if report[1] == OP_BULK_FLASH_ARM {
-            return Err(TransportError::Proto(ProtoError::BulkArmDisallowedInXfer8));
-        }
+        validate_flash_cmd_report(report, &self.info, self.framing)?;
 
         self.device
             .send_feature_report(report)
@@ -757,31 +707,14 @@ impl Transport for HidTransport {
         arm_report: &[u8; FEATURE_REPORT_LEN],
         payload_report: &[u8; BULK_REPORT_LEN],
     ) -> Result<(), TransportError> {
-        if self.framing != Framing::NumberedReport1 || !self.has_bulk_report3 {
-            return Err(TransportError::UnsupportedBulkWrite);
-        }
-        let wire_len = self
-            .report3_payload_len
-            .and_then(bulk_report3_wire_len)
-            .ok_or(TransportError::UnsupportedBulkWrite)?;
-        validate_flash_report(
-            arm_report,
-            self.info.vid,
-            self.info.pid,
+        let wire_len = validate_bulk_write_args(
             self.framing,
-            self.info.family_guess,
+            self.has_bulk_report3,
+            self.report3_payload_len,
+            arm_report,
+            payload_report,
+            &self.info,
         )?;
-        if arm_report[1] != OP_BULK_FLASH_ARM {
-            return Err(TransportError::Proto(ProtoError::ForbiddenFlashOpcode(
-                arm_report[1],
-            )));
-        }
-        if payload_report[0] != BULK_REPORT_ID {
-            return Err(TransportError::Proto(ProtoError::ReportIdMismatch {
-                expected: BULK_REPORT_ID,
-                actual: payload_report[0],
-            }));
-        }
 
         self.device.send_feature_report(arm_report).map_err(|e| {
             TransportError::Hid(format!("0xE7 write arm send_feature_report failed: {e}"))
@@ -798,22 +731,7 @@ impl Transport for HidTransport {
     }
 
     fn read_flash_8_unshifted(&mut self, offset: u32) -> Result<[u8; PAYLOAD_LEN], TransportError> {
-        if self.framing != Framing::NumberedReport1 {
-            return Err(TransportError::UnsupportedUnshiftedRead);
-        }
-        if offset > 0x00FF_FFFF {
-            return Err(TransportError::Proto(ProtoError::FlashOffsetOutOfRange(
-                offset,
-            )));
-        }
-        let arm = encode_feature_report(
-            ReadOnlyCmd::BulkFlashArm {
-                offset,
-                len: PAYLOAD_LEN as u16,
-            },
-            Framing::NumberedReport1,
-        )?;
-        let _ = validate_bulk_arm_report(&arm, self.info.vid, self.info.pid, self.framing)?;
+        let arm = prepare_unshifted_read_arm(self.framing, offset, &self.info)?;
 
         self.device
             .send_feature_report(&arm)
@@ -851,36 +769,24 @@ impl Transport for HidTransport {
     }
 
     fn send_osd_bulk_report(&mut self, report: &[u8]) -> Result<(), TransportError> {
-        if self.framing != Framing::NumberedReport1 {
-            return Err(TransportError::UnsupportedBulkWrite);
-        }
-        match report.first().copied() {
-            Some(OSD_LIVE_REPORT2_ID) if (2..=OSD_LIVE_REPORT2_LEN).contains(&report.len()) => {
-                let mut wire = [0u8; OSD_LIVE_REPORT2_LEN];
-                wire[..report.len()].copy_from_slice(report);
-                self.device
-                    .send_feature_report(&wire)
-                    .map_err(|e| TransportError::Hid(format!("OSD Report 2 write failed: {e}")))
-            }
-            Some(BULK_REPORT_ID) if (2..=BULK_REPORT_LEN).contains(&report.len()) => {
-                if !self.has_bulk_report3 {
-                    return Err(TransportError::UnsupportedBulkWrite);
-                }
-                let wire_len = self
-                    .report3_payload_len
-                    .and_then(bulk_report3_wire_len)
-                    .ok_or(TransportError::UnsupportedBulkWrite)?;
+        match prepare_osd_bulk_report(
+            self.framing,
+            self.has_bulk_report3,
+            self.report3_payload_len,
+            report,
+            false,
+        )? {
+            OsdBulkTarget::Report2(wire) => self
+                .device
+                .send_feature_report(&wire)
+                .map_err(|e| TransportError::Hid(format!("OSD Report 2 write failed: {e}"))),
+            OsdBulkTarget::Report3 { wire_len } => {
                 let mut wire = vec![0u8; wire_len];
                 wire[..report.len()].copy_from_slice(report);
                 self.device
                     .send_feature_report(&wire)
                     .map_err(|e| TransportError::Hid(format!("OSD Report 3 write failed: {e}")))
             }
-            _ => Err(TransportError::Hid(format!(
-                "invalid live OSD report (len={}, id=0x{:02x})",
-                report.len(),
-                report.first().copied().unwrap_or(0)
-            ))),
         }
     }
 }

@@ -198,12 +198,15 @@ fn parse_cta861(ext: &[u8]) -> Option<Cta861Summary> {
                 // Video Data Block
                 2 => {
                     for &svd in body {
+                        if svd == 0 || svd == 0x80 {
+                            continue;
+                        }
                         let vic = if (1..=64).contains(&(svd & 0x7F)) {
                             svd & 0x7F
                         } else {
                             svd
                         };
-                        if vic != 0 && !vics.contains(&vic) {
+                        if !vics.contains(&vic) {
                             vics.push(vic);
                         }
                     }
@@ -414,5 +417,22 @@ mod tests {
         let cta = first.summary.cta861.as_ref().expect("CTA-861");
         assert!(cta.basic_audio);
         assert!(cta.vics.contains(&16));
+    }
+
+    #[test]
+    fn parse_cta861_skips_reserved_svd_zero_and_0x80() {
+        let mut blk = [0u8; EDID_BLOCK_SIZE];
+        blk[0] = 0x02;
+        blk[1] = 0x03;
+        blk[2] = 10; // DTD offset (data block collection in bytes 4..10)
+        blk[3] = 0xF0;
+        // Video Data Block (tag=2, len=5): 0x00, 0x80 (reserved), 0x90 (native VIC 16),
+        // 0x61 (VIC 97), 0x1F (VIC 31).
+        blk[4..10].copy_from_slice(&[0x45, 0x00, 0x80, 0x90, 0x61, 0x1F]);
+        let sum: u8 = blk[..127].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        blk[127] = 0u8.wrapping_sub(sum);
+
+        let cta = parse_cta861(&blk).expect("CTA-861");
+        assert_eq!(cta.vics, vec![16, 97, 31]);
     }
 }

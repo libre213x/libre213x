@@ -3,7 +3,7 @@
 //! Pure protocol, container parser, MSCF config codec, and register decoders for MacroSilicon MS213x devices.
 //!
 //! Default diagnostic paths (`wire::ReadOnlyCmd` / `validate_xfer8_report`) are strictly
-//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x08`).
+//! read-only plus volatile open-firmware RAM config (`0xA0` subcommands `0x00..=0x0C`).
 //! Flash and setup opcodes are type-isolated under `wire::FlashCmd` / `validate_flash_report`,
 //! which permanently bans chip-erase opcodes (`0xFE`, `0xFF`), Report ID 0 on S-series /
 //! `345f:0001`, IDATA writes (`addr < 0x0100`), non-whitelisted SFR writes, and SDRAM bulk ops.

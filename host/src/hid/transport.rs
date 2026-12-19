@@ -4,15 +4,20 @@
 //! and backend abstraction for deterministic multi-device re-enumeration testing.
 
 use std::fmt;
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::proto::ProtoError;
-use crate::proto::chip::{ChipFamily, ChipModel, lookup_known_device};
+use crate::proto::chip::{ChipFamily, ChipModel, is_hid_only_pid, lookup_known_device};
 use crate::proto::wire::{
-    BULK_CHUNK_MAX, BULK_REPORT_LEN, FEATURE_REPORT_LEN, Framing, PAYLOAD_LEN,
+    BULK_CHUNK_MAX, BULK_REPORT_ID, BULK_REPORT_LEN, DescriptorInfo, FEATURE_REPORT_LEN, Framing,
+    OP_BULK_FLASH_ARM, OP_READ_FLASH_8, OP_READ_FLASH_BURST, OSD_LIVE_REPORT2_ID,
+    OSD_LIVE_REPORT2_LEN, PAYLOAD_LEN, ReadOnlyCmd, bulk_report3_wire_len, encode_feature_report,
+    validate_bulk_arm_report, validate_flash_report, validate_xfer8_report,
 };
 
 #[derive(Debug, Error)]
@@ -304,6 +309,198 @@ pub trait Transport {
     }
 }
 
+pub(crate) fn clean_opt_string(s: Option<&str>) -> Option<String> {
+    s.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_sysfs_text(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn matches_id_filter(
+    vid: u16,
+    pid: u16,
+    known_present: bool,
+    custom_vid: Option<u16>,
+    custom_pid: Option<u16>,
+    hid_only_only: bool,
+) -> bool {
+    let custom_matches =
+        || custom_vid.is_none_or(|v| v == vid) && custom_pid.is_none_or(|p| p == pid);
+    if hid_only_only {
+        if is_hid_only_pid(vid, pid) {
+            return custom_matches();
+        }
+        return (custom_vid.is_some() || custom_pid.is_some()) && custom_matches();
+    }
+    if custom_vid.is_some() || custom_pid.is_some() {
+        return custom_matches();
+    }
+    known_present
+}
+
+pub(crate) fn apply_descriptor_info(info: &mut DeviceInfo, dinfo: DescriptorInfo) {
+    info.descriptor_len = Some(dinfo.len);
+    info.framing = Some(dinfo.framing);
+    info.has_bulk_report3 = Some(dinfo.has_bulk_report3);
+    info.descriptor_error = None;
+}
+
+pub(crate) fn require_bulk_report3_wire_len(
+    framing: Framing,
+    has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
+    unsupported: TransportError,
+) -> Result<usize, TransportError> {
+    if framing != Framing::NumberedReport1 || !has_bulk_report3 {
+        return Err(unsupported);
+    }
+    report3_payload_len
+        .and_then(bulk_report3_wire_len)
+        .ok_or(unsupported)
+}
+
+pub(crate) fn validate_xfer8_call(
+    report: &[u8; FEATURE_REPORT_LEN],
+    info: &DeviceInfo,
+    framing: Framing,
+    unshifted_report1: bool,
+    is_usb: bool,
+) -> Result<(), TransportError> {
+    validate_xfer8_report(report, info.vid, info.pid, framing)?;
+    if unshifted_report1 && matches!(report[1], OP_READ_FLASH_8 | OP_READ_FLASH_BURST) {
+        let msg =
+            "0xF5/0xF7 clobber byte 0 on unshifted Report 1 firmware; use read_flash_8_unshifted"
+                .into();
+        return Err(if is_usb {
+            TransportError::Usb(msg)
+        } else {
+            TransportError::Hid(msg)
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_flash_cmd_report(
+    report: &[u8; FEATURE_REPORT_LEN],
+    info: &DeviceInfo,
+    framing: Framing,
+) -> Result<(), TransportError> {
+    validate_flash_report(report, info.vid, info.pid, framing, info.family_guess)?;
+    if report[1] == OP_BULK_FLASH_ARM {
+        return Err(TransportError::Proto(ProtoError::BulkArmDisallowedInXfer8));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_bulk_write_args(
+    framing: Framing,
+    has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
+    arm_report: &[u8; FEATURE_REPORT_LEN],
+    payload_report: &[u8; BULK_REPORT_LEN],
+    info: &DeviceInfo,
+) -> Result<usize, TransportError> {
+    let wire_len = require_bulk_report3_wire_len(
+        framing,
+        has_bulk_report3,
+        report3_payload_len,
+        TransportError::UnsupportedBulkWrite,
+    )?;
+    validate_flash_report(arm_report, info.vid, info.pid, framing, info.family_guess)?;
+    if arm_report[1] != OP_BULK_FLASH_ARM {
+        return Err(TransportError::Proto(ProtoError::ForbiddenFlashOpcode(
+            arm_report[1],
+        )));
+    }
+    if payload_report[0] != BULK_REPORT_ID {
+        return Err(TransportError::Proto(ProtoError::ReportIdMismatch {
+            expected: BULK_REPORT_ID,
+            actual: payload_report[0],
+        }));
+    }
+    Ok(wire_len)
+}
+
+pub(crate) fn prepare_unshifted_read_arm(
+    framing: Framing,
+    offset: u32,
+    info: &DeviceInfo,
+) -> Result<[u8; FEATURE_REPORT_LEN], TransportError> {
+    if framing != Framing::NumberedReport1 {
+        return Err(TransportError::UnsupportedUnshiftedRead);
+    }
+    if offset > 0x00FF_FFFF {
+        return Err(TransportError::Proto(ProtoError::FlashOffsetOutOfRange(
+            offset,
+        )));
+    }
+    let arm = encode_feature_report(
+        ReadOnlyCmd::BulkFlashArm {
+            offset,
+            len: PAYLOAD_LEN as u16,
+        },
+        Framing::NumberedReport1,
+    )?;
+    let _ = validate_bulk_arm_report(&arm, info.vid, info.pid, framing)?;
+    Ok(arm)
+}
+
+#[derive(Debug)]
+pub(crate) enum OsdBulkTarget {
+    Report2([u8; OSD_LIVE_REPORT2_LEN]),
+    Report3 { wire_len: usize },
+}
+
+pub(crate) fn prepare_osd_bulk_report(
+    framing: Framing,
+    has_bulk_report3: bool,
+    report3_payload_len: Option<usize>,
+    report: &[u8],
+    is_usb: bool,
+) -> Result<OsdBulkTarget, TransportError> {
+    if framing != Framing::NumberedReport1 {
+        return Err(TransportError::UnsupportedBulkWrite);
+    }
+    match report.first().copied() {
+        Some(OSD_LIVE_REPORT2_ID) if (2..=OSD_LIVE_REPORT2_LEN).contains(&report.len()) => {
+            let mut wire = [0u8; OSD_LIVE_REPORT2_LEN];
+            wire[..report.len()].copy_from_slice(report);
+            Ok(OsdBulkTarget::Report2(wire))
+        }
+        Some(BULK_REPORT_ID) if (2..=BULK_REPORT_LEN).contains(&report.len()) => {
+            let wire_len = require_bulk_report3_wire_len(
+                framing,
+                has_bulk_report3,
+                report3_payload_len,
+                TransportError::UnsupportedBulkWrite,
+            )?;
+            if report.len() > wire_len {
+                return Err(TransportError::UnsupportedBulkWrite);
+            }
+            Ok(OsdBulkTarget::Report3 { wire_len })
+        }
+        _ => {
+            let msg = format!(
+                "invalid live OSD report (len={}, id=0x{:02x})",
+                report.len(),
+                report.first().copied().unwrap_or(0)
+            );
+            Err(if is_usb {
+                TransportError::Usb(msg)
+            } else {
+                TransportError::Hid(msg)
+            })
+        }
+    }
+}
+
 /// Discovery, open, and monotonic clock abstraction for deterministic multi-device
 /// re-enumeration testing (real hardware vs in-memory mock).
 pub trait DeviceBackend {
@@ -393,5 +590,74 @@ mod tests {
             ..Default::default()
         };
         assert!(!wrong_port.matches(&info, 0));
+    }
+
+    #[test]
+    fn osd_bulk_report_validation_checks_report2_and_report3_bounds() {
+        let rep2 = [OSD_LIVE_REPORT2_ID, 0xAA, 0xBB, 0xCC];
+        match prepare_osd_bulk_report(Framing::NumberedReport1, false, None, &rep2, true).unwrap() {
+            OsdBulkTarget::Report2(wire) => {
+                assert_eq!(&wire[..4], &rep2);
+                assert!(wire[4..].iter().all(|&b| b == 0));
+            }
+            OsdBulkTarget::Report3 { .. } => panic!("expected Report2"),
+        }
+
+        let rep3_stream = vec![BULK_REPORT_ID; 2048];
+        match prepare_osd_bulk_report(
+            Framing::NumberedReport1,
+            true,
+            Some(4095),
+            &rep3_stream,
+            true,
+        )
+        .unwrap()
+        {
+            OsdBulkTarget::Report3 { wire_len } => assert_eq!(wire_len, 4096),
+            OsdBulkTarget::Report2(_) => panic!("expected Report3"),
+        }
+
+        let rep3_full = vec![BULK_REPORT_ID; 4096];
+        match prepare_osd_bulk_report(Framing::NumberedReport1, true, Some(4096), &rep3_full, true)
+            .unwrap()
+        {
+            OsdBulkTarget::Report3 { wire_len } => assert_eq!(wire_len, 4097),
+            OsdBulkTarget::Report2(_) => panic!("expected Report3"),
+        }
+
+        assert!(matches!(
+            prepare_osd_bulk_report(Framing::NumberedReport1, false, None, &rep3_stream, true),
+            Err(TransportError::UnsupportedBulkWrite)
+        ));
+        assert!(matches!(
+            prepare_osd_bulk_report(
+                Framing::NumberedReport1,
+                true,
+                Some(4094),
+                &rep3_stream,
+                true
+            ),
+            Err(TransportError::UnsupportedBulkWrite)
+        ));
+        assert!(matches!(
+            prepare_osd_bulk_report(Framing::UnnumberedReport0, true, Some(4095), &rep2, true),
+            Err(TransportError::UnsupportedBulkWrite)
+        ));
+
+        let bad_id = [0x01, 0x02, 0x03];
+        assert!(matches!(
+            prepare_osd_bulk_report(Framing::NumberedReport1, true, Some(4095), &bad_id, true),
+            Err(TransportError::Usb(_))
+        ));
+        assert!(matches!(
+            prepare_osd_bulk_report(
+                Framing::NumberedReport1,
+                true,
+                Some(4095),
+                &[BULK_REPORT_ID],
+                false
+            ),
+            Err(TransportError::Hid(_))
+        ));
     }
 }

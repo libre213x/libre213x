@@ -53,7 +53,7 @@ pub const HID_REPORT_DESC_ALT_LEN: usize = 23;
 pub const HID_REPORT_DESC_VS_LEN: usize = 54;
 
 // Allowed read-only HID opcodes (+ open-firmware config opcode 0xA0,
-// subcommands 0x00..=0x0B).
+// subcommands 0x00..=0x0C).
 pub const OP_OPEN_CFG: u8 = 0xA0;
 pub const OP_READ_DATA: u8 = 0xB5;
 pub const OP_READ_SFR: u8 = 0xC5;
@@ -78,7 +78,8 @@ pub const COLD_RESET_PAYLOAD: [u8; PAYLOAD_LEN] = [OP_HID_ONLY_SET, 0x5A, 0xA5, 
 pub const OP_ERASE_CHIP: u8 = 0xFE;
 pub const OP_ERASE_DEFER: u8 = 0xFF;
 
-// Open-firmware 0xA0 subcommands (0x00..=0x0A volatile/info, 0x0B NVS_CMD; subcommands >= 0x0C forbidden).
+// Open-firmware 0xA0 subcommands (0x00..=0x0A volatile/info, 0x0B NVS_CMD, 0x0C TX_CTRL,
+// subcommands >= 0x0D forbidden).
 pub const OPEN_CFG_SUB_GET_INFO: u8 = 0x00;
 pub const OPEN_CFG_SUB_GET_LIVE: u8 = 0x01;
 pub const OPEN_CFG_SUB_GET_DEFAULT: u8 = 0x02;
@@ -363,6 +364,8 @@ pub fn classify_report_descriptor(
     let mut report_id: Option<u8> = None;
     let mut report_size: u32 = 0;
     let mut report_count: u32 = 0;
+    const HID_GLOBAL_STACK_MAX: usize = 16;
+    let mut stack: Vec<(u32, Option<u8>, u32, u32)> = Vec::new();
     let mut feature_reports: Vec<(Option<u8>, u32, u32)> = Vec::new();
 
     let mut i = 0;
@@ -410,6 +413,21 @@ pub fn classify_report_descriptor(
                 report_id = Some(id);
             }
             (1, 0x09) => report_count = val,
+            (1, 0x0A) => {
+                if stack.len() >= HID_GLOBAL_STACK_MAX {
+                    return Err(ProtoError::UnexpectedReportDescriptor { len: desc.len() });
+                }
+                stack.push((usage_page, report_id, report_size, report_count));
+            }
+            (1, 0x0B) => {
+                let Some((up, rid, rsize, rcount)) = stack.pop() else {
+                    return Err(ProtoError::UnexpectedReportDescriptor { len: desc.len() });
+                };
+                usage_page = up;
+                report_id = rid;
+                report_size = rsize;
+                report_count = rcount;
+            }
             // Main item: Feature (0xB0..0xB3)
             (0, 0x0B) => {
                 let total_bits = report_size.saturating_mul(report_count);
@@ -2066,6 +2084,82 @@ mod tests {
             classify_report_descriptor(&bad_rid_desc, 0x345F, 0x2133),
             Err(ProtoError::UnexpectedReportDescriptor {
                 len: bad_rid_desc.len()
+            })
+        );
+    }
+
+    #[test]
+    fn descriptor_guard_handles_nested_global_push_and_pop() {
+        // Outer globals: usage_page=0xFF00, report_id=1, report_size=8, report_count=8.
+        // Inner Push/Pop overrides globals for Report ID 9, then restores them for Report ID 1.
+        let desc = [
+            0x06, 0x00, 0xFF, // Usage Page (0xFF00)
+            0x09, 0x01, // Usage (1)
+            0xA1, 0x01, // Collection (Application)
+            0x85, 0x01, // Report ID (1)
+            0x75, 0x08, // Report Size (8)
+            0x95, 0x08, // Report Count (8)
+            0xA4, // Push (depth 1)
+            0x05, 0x01, // Usage Page (Generic Desktop)
+            0x85, 0x09, // Report ID (9)
+            0x75, 0x10, // Report Size (16)
+            0x95, 0x02, // Report Count (2)
+            0xA4, // Push (depth 2)
+            0x05, 0x0C, // Usage Page (Consumer)
+            0x85, 0x0A, // Report ID (10)
+            0xB4, // Pop (depth 1 -> ID 9, size 16, count 2)
+            0xB1, 0x02, // Feature (Data,Var,Abs) -> 4 bytes on Report ID 9
+            0xB4, // Pop (depth 0 -> ID 1, size 8, count 8, usage_page 0xFF00)
+            0xB1, 0x02, // Feature (Data,Var,Abs) -> 8 bytes on Report ID 1
+            0xC0, // End Collection
+        ];
+        let info = classify_report_descriptor(&desc, 0x345F, 0x2133).unwrap();
+        assert_eq!(info.framing, Framing::NumberedReport1);
+        assert!(!info.has_bulk_report3);
+
+        // Max supported nesting depth (16 Pushes followed by 16 Pops) succeeds.
+        let mut depth16 = vec![0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01];
+        depth16.extend_from_slice(&[0x85, 0x01, 0x75, 0x08, 0x95, 0x08]);
+        depth16.extend(std::iter::repeat_n(0xA4, 16));
+        depth16.extend_from_slice(&[0x05, 0x01, 0x85, 0x07]);
+        depth16.extend(std::iter::repeat_n(0xB4, 16));
+        depth16.extend_from_slice(&[0xB1, 0x02, 0xC0]);
+        let ok = classify_report_descriptor(&depth16, 0x345F, 0x2133).unwrap();
+        assert_eq!(ok.framing, Framing::NumberedReport1);
+    }
+
+    #[test]
+    fn descriptor_guard_rejects_unmatched_pop_and_stack_overflow() {
+        let bare_pop = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0xB4, // Pop with empty stack
+            0x85, 0x01, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
+        ];
+        assert_eq!(
+            classify_report_descriptor(&bare_pop, 0x345F, 0x2133),
+            Err(ProtoError::UnexpectedReportDescriptor {
+                len: bare_pop.len()
+            })
+        );
+
+        let extra_pop = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0xA4, 0xB4, 0xB4, // 1 Push, 2 Pops
+            0x85, 0x01, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0,
+        ];
+        assert_eq!(
+            classify_report_descriptor(&extra_pop, 0x345F, 0x2133),
+            Err(ProtoError::UnexpectedReportDescriptor {
+                len: extra_pop.len()
+            })
+        );
+
+        let mut overflow = vec![0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01];
+        overflow.extend(std::iter::repeat_n(0xA4, 17));
+        overflow.extend_from_slice(&[0x85, 0x01, 0x75, 0x08, 0x95, 0x08, 0xB1, 0x02, 0xC0]);
+        assert_eq!(
+            classify_report_descriptor(&overflow, 0x345F, 0x2133),
+            Err(ProtoError::UnexpectedReportDescriptor {
+                len: overflow.len()
             })
         );
     }
