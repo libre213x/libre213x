@@ -73,7 +73,7 @@ jobs:
               capture_output=True, text=True, check=False,
           )
           if proc.returncode != 0 or not proc.stdout.strip():
-              print("No published GitHub releases found; skipping _site/releases/")
+              print("No published GitHub releases found, skipping _site/releases/")
               shutil.rmtree(out_root, ignore_errors=True)
               sys.exit(0)
 
@@ -127,7 +127,7 @@ jobs:
               })
 
           if not indexed:
-              print("No releases with MANIFEST.json found; skipping _site/releases/")
+              print("No releases with MANIFEST.json found, skipping _site/releases/")
               shutil.rmtree(out_root, ignore_errors=True)
               sys.exit(0)
 

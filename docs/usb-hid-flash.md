@@ -10,7 +10,7 @@ The 8051 accesses DWC3 MMIO (`0xC110..0xC89F`) through SFR Window A (`0xD1..0xD6
 |---|---|---|---|---|
 | `0` / `1` | `0x00` / `0x80` | Control EP0 | `0` | 512 / 64 / 64 B |
 | `4` | `0x02` | UAC 1.0 Adaptive Iso OUT (`MS_UAC_OUT=1`) | - (OUT) | 192 B (MS2131S, 48 kHz 16-bit 2ch) |
-| `5` | `0x82` | UAC 1.0 Sync Iso IN | `2` | 192 B (V2 / V3 Alt 2), 576 B (V3 Alt 1/3 / 6ch), 864 B (`-Duac_6ch_24bit`) |
+| `5` | `0x82` | UAC 1.0 Sync Iso IN | `2` | 192 B (V2 / V3 Alt 2), 288 B (V3 Alt 4), 576 B (V3 Alt 1/3 / 6ch), 864 B (`-Duac_6ch_24bit`) |
 | `7` | `0x83` | UVC Bulk IN | `3` | 1024 B (burst 16) / 512 B / 64 B |
 | `9` | `0x84` | HID Intr IN | `4` | 64 B |
 
@@ -93,7 +93,7 @@ UVC Processing Unit (`PU(2)`) controls:
 
 ### Optional UVC Extension Unit (`XU(4)`)
 
-Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"MS213XCFGXU00001"`), `XU(4)` uses `bControlSize = 2` (`bmControls = [0xFF, 0xFF]`) to expose 16 controls (`CS 1..8` original `MSCF` keys, expanded with `CS 9..16` and `UVC_ERR_NOT_READY = 0x01`):
+Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"MS213XCFGXU00001"`), `XU(4)` uses `bControlSize = 2` to expose up to 16 controls (`CS 1..8` original `MSCF` keys, expanded with `CS 9..16` and `UVC_ERR_NOT_READY = 0x01`). `tools/gen_fw_data.py` clears `CS 7` on V3 at build time, and `usb_desc_unpack()` in `firmware/src/usb.c` masks `bmControls` per build (`CS 5` SPDIF bit `0x10` and `CS 7` `aspect_mode` bit `0x40` in byte 0, `CS 12` `tx_privacy` bit `0x08` and `CS 13` `tx_audio_src` bit `0x10` in byte 1):
 
 | XU `CS` | `MSCF` Key / Kind | Field | Len / Access | Range / Encoding |
 |---|---|---|---|---|
@@ -135,7 +135,7 @@ Host tools must account for five stock-firmware and platform hazards:
 |---|---|---|
 | Report 0 on stock V3 and recovery | Stock V3 routes `wValue != 0x0301` directly to `flash_write(0)` and corrupts flash | Open V3 STALLs `0x0300` and malformed reports. Open V2 normal accepts `wValue_hi == 0x03`, `wLength == 8` for `libhsdaoh` compatibility (`0x0300 \| opcode`), while V2 recovery strictly enforces `0x0301` / 9 B. |
 | Multi-interface V3 discovery and Report 3 size | Windows and composite hosts expose multiple HID interfaces or 4096-byte Report 3 counts | Prefer `usagePage == 0xFF00` over `0`, and parse Report 3 count from the descriptor (`4095` -> 4096 B wire, `4096` -> 4097 B on Windows). |
-| Recovery (`345f:0001`) has 0 endpoints | Linux `usbhid` creates no `/dev/hidraw*` node, and oversized descriptor reads leak DMA RAM on stock V2 | `ms213xtool` uses raw USB EP0 (`nusb`) and reads exact `wDescriptorLength` from the config descriptor. |
+| Stock / `< v0.7.2` recovery (`345f:0001`) lacks EP `0x84` | Stock and `< v0.7.2` recovery omit Interrupt IN EP `0x84` (0 endpoints), causing Linux `usbhid` and macOS to hide it, and oversized descriptor reads leak DMA RAM on stock V2 | `libre213x >= v0.7.2` recovery includes Interrupt IN EP `0x84` (`40 B` SS / `34 B` HS, `bInterval = 8`, left unarmed with zero Input reports). For older recovery firmware, `ms213xtool` falls back to raw USB EP0 (`nusb`) and reads exact `wDescriptorLength` from the config descriptor. |
 | Stock V2 recovery unshifted Report 1 | Stock V2 `345f:0001` overwrites byte 0 with `0x01` without shifting | Avoid `0xF5`/`0xF7` on stock V2 recovery and use `0xE7` + Report 3 instead. Open firmware stages replies cleanly in `hid_tx[9]`. |
 | Stock MS2130S SPI hang | Boots with `PIN_MUX = 0x00`, `SPIM_CFG = 0x10`, `P3.2 = 1`, so any SPI opcode hangs EP0 until power cycle | `ms213xtool` checks `0xF01F` and `SFR 0xC7` first. Open firmware initializes SPI at boot and uses bounded polls. |
 

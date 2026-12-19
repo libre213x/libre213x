@@ -17,7 +17,7 @@ This document catalogs known hardware and firmware issues in MacroSilicon MS2130
 
 ## 1. S-Series RGB24 (XRGB): Color Distortion, Edge Ringing, and 720p Cap
 
-Stock MS2130S and MS2131S firmware advertises 1080p RGB24 (often marketed as XRGB), but its stock video pipeline does not pass RGB pixels through unmodified.
+Stock MS2130S and MS2131S firmware advertises 1080p RGB24, often marketed as XRGB, but its stock video pipeline does not pass RGB pixels through unmodified.
 
 MS2131S 1080p60 Full-Range RGB input, 2x nearest-neighbor crops (color bars show HDMI reference on top and capture on bottom):
 
@@ -60,9 +60,9 @@ Stock builds vary color-matrix behavior across hardware batches and mishandle AV
 
 | Issue | Stock Firmware Behavior | `libre213x` Fix |
 |---|---|---|
-| **Batch-to-batch YUV matrix drift** | Production batches of MS2130/MS2131 silently changed YUV matrix coefficients (for example, FCC/BT.601 vs BT.709), quantization range, and contrast curves under the same USB VID/PID (`345f:2130` / `345f:2131`). Breaks external calibration LUTs (such as HyperHDR) and causes inconsistent brightness, clipped highlights, or elevated black levels | Single documented color pipeline across all four chips (MS2130, MS2131, MS2130S, MS2131S) with working UVC brightness, contrast, hue, and saturation controls |
-| **DVI / BIOS stale color space** | Older stock V2 firmware reads stale YCbCr/RGB `Y` bits from the HDMI receiver (`0xE3A4[6:5]`) on AVI-less DVI signals instead of forcing RGB. If the prior source used YCbCr, DVI RGB is decoded as YCbCr (greenish capture, reddish/pink loop-out) | Forces RGB whenever the HDMI receiver is in DVI mode |
-| **Ignored AVI quantization (`Q` / `YQ`)** | Stock V2 capture ignores HDMI AVI InfoFrame quantization bits, producing washed-out or crushed levels on limited-range RGB sources (consoles, set-top boxes) with no override | Applies AVI RGB quantization range with a configurable `rgb_limit` override (`auto`, `off`, `on`) on both V2 and V3 |
+| **Batch-to-batch YUV matrix drift** | Production batches of MS2130/MS2131 silently changed YUV matrix coefficients such as FCC/BT.601 vs BT.709, quantization range, and contrast curves under the same USB VID/PID (`345f:2130` / `345f:2131`), breaking external calibration LUTs such as HyperHDR and causing inconsistent brightness, clipped highlights, or elevated black levels | Single documented color pipeline across MS2130, MS2131, MS2130S, and MS2131S with working UVC brightness, contrast, hue, and saturation controls |
+| **DVI / BIOS stale color space** | Older stock V2 firmware reads stale YCbCr/RGB `Y` bits from the HDMI receiver (`0xE3A4[6:5]`) on AVI-less DVI signals instead of forcing RGB. If the prior source used YCbCr, DVI RGB is decoded as YCbCr with greenish capture and reddish/pink loop-out | Forces RGB whenever the HDMI receiver is in DVI mode |
+| **Ignored AVI quantization (`Q` / `YQ`)** | Stock V2 capture ignores HDMI AVI InfoFrame quantization bits, producing washed-out or crushed levels on limited-range RGB sources with no override | Applies AVI RGB quantization range with a configurable `rgb_limit` override (`auto`, `off`, `on`) on both V2 and V3 |
 
 ## 3. Fake 1440p30 Upscaling on V2 (MS2130 / MS2131)
 
@@ -94,8 +94,8 @@ Stock USB descriptors and stream state machines cause enumeration failures, unus
 On SuperSpeed S-series hardware, `libre213x` exposes high-rate capture modes across all four pixel formats:
 
 - **MJPEG**: `1080p240`, `1440p144`, `4K60`
-- **YUY2**: `2560x1440@50`, `4K30`
-- **NV12**: `1080p120`, `1440p60`
+- **YUY2**: `2560x1440@50`, `4K25`
+- **NV12**: `1080p120`, `1440p60`, `4K30`
 - **RGB24**: `2560x1440@30`, `1080p60`
 
 ## 6. Loop-Out Dynamic EDID Stripping (MS2131 / MS2131S)

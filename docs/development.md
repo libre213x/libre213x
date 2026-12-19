@@ -446,7 +446,7 @@ Diagnose recovery-mode access, stock SPI lockups, and host polling overhead.
 
 | Failure Signature | Likely Root Cause | Check | Fix |
 |---|---|---|---|
-| No `/dev/hidraw*` in `345f:0001` recovery | `bNumEndpoints = 0` (`usbhid` skips hidraw) | `lsusb -d 345f:0001` | Expected behavior. Install udev rules so `ms213xtool` uses raw USB EP0 |
+| No `/dev/hidraw*` in `345f:0001` recovery | Stock or `< v0.7.2` recovery has `bNumEndpoints = 0` (`libre213x >= v0.7.2` adds EP `0x84`) | `lsusb -d 345f:0001` | Expected on stock / `< v0.7.2`. Install udev rules so `ms213xtool` uses raw USB EP0 |
 | Stock MS2130S wedges on SPI read | Boots with `PIN_MUX = 0x00`, `SPIM_CFG = 0x10`, `P3.2 = 1` | Read `0xF01F` and `SFR 0xC7` | Power-cycle, then run `ms213xtool flash dump backup.bin --recovery` or use `flashrom` |
 | Frame drops on V2 during `ms213xtool status` | `--full` MMIO polling saturates 24 MHz CPU | Check if `--full` was passed | Use default `ms213xtool status` (reads 64 B `0x1F20..0x1F5F` mirror) |
 
@@ -473,4 +473,4 @@ Debug high-sample-rate HDMI audio dropouts, 5.1 channel mapping, and SPDIF outpu
 |---|---|---|---|
 | Silent HDMI audio at 88.2..192 kHz | RX audio FIFO wedge (`0xE27C == 0x1D`) or AUPLL unlock (`0xFC01[4] = 1`) | Read `0xE27C`, `0xE364`, `0xFC01`, `0xFC16` | Keep `0xFC01[4] = 0` (`0x06`), kick PHY CDR `0x08`/`0x31`/`0x51`/`0x71` + pulse `0xE240[0]` |
 | 6ch UAC missing on Windows or FC/LFE swapped | `usbaudio.sys` latches Alt 1, `dshow` forces 2ch, silicon default `0xF0BA = 0x32` is CEA-861 (`LFE, FC`) | `arecord -l`, read `0xF0B0` (`0x49`/`0x59`), `0xF0B9..BB` (`10 23 54`), `0xD2A2..A6` (`00`) | Flash `-6ch` or `-6ch24` build and use WASAPI (`libre213x` sets `0xF0BA = 0x23` SMPTE 5.1 by default) |
-| No SPDIF on MS2131 pin 73 | `0xF01D[3:0] != 0`, `PIN_MUX[6:5]` set, or `0xD090 == 0x01` | Read `0xD090`, `0xF015`, `0xF01D..1F`, `0xE260` | Enable `-Dspdif=true` (or `spdif_out_mode = 1`) and verify `0xD090 = 0x02`, `0xF01D[3:0] = 0`, `0xE260[10:1] = 0` |
+| No SPDIF on MS2131 pin 73 | `0xF01D[3:0] != 0`, `PIN_MUX[6:5]` set, or `0xD090 == 0x01` | Read `0xD090`, `0xF015`, `0xF01D..1F`, `0xE260` | Enable `spdif_out_mode = true` (or `-Dspdif=true` default) and verify `0xD090 = 0x02`, `0xF01D[3:0] = 0`, `0xE260[10:1] = 0` |
