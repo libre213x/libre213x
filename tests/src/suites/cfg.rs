@@ -3611,6 +3611,9 @@ fn check_wave3b_hdr_and_deinterlace(
     drm_pq[1] = 0x1A;
     drm_pq[4] = 0x5C;
     drm_pq[5] = 0x02;
+    let mut drm_pq_resv = drm_pq;
+    drm_pq_resv[4] = 0x64;
+    drm_pq_resv[5] = 0xFA;
     let mut drm_bad = drm_pq;
     drm_bad[4] ^= 0x01;
 
@@ -3691,6 +3694,10 @@ fn check_wave3b_hdr_and_deinterlace(
     script.push(HostStep::wait(80_000));
     script.push(HostStep::snapshot("tm_hdr_pq"));
 
+    script.push(HostStep::hdmi_drm(drm_pq_resv, 1 << 30));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("tm_hdr_resv"));
+
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond(
         "unplug_hdr",
@@ -3736,6 +3743,9 @@ fn check_wave3b_hdr_and_deinterlace(
     let tm_bad = decode_tm_from_xram(&res.snapshot("tm_hdr_bad")?.x[..], "tm_hdr_bad")?;
     let x_pq = &res.snapshot("tm_hdr_pq")?.x[..];
     let tm_pq = decode_tm_from_xram(x_pq, "tm_hdr_pq")?;
+    let x_resv = &res.snapshot("tm_hdr_resv")?.x[..];
+    let tm_resv = decode_tm_from_xram(x_resv, "tm_hdr_resv")?;
+    let rx_eotf_addr = sym_u16(syms, "_rx_hdr_eotf")?;
     let x_unplug = &res.snapshot("tm_hdr_unplug")?.x[..];
     let tm_unplug = decode_tm_from_xram(x_unplug, "tm_hdr_unplug")?;
     let t2_unplug = decode_t2_from_xram(x_unplug, "tm_hdr_unplug")?;
@@ -3754,6 +3764,12 @@ fn check_wave3b_hdr_and_deinterlace(
     if !tm_pq.hdr_valid || tm_pq.hdr_eotf != 2 || (pdec_ists_pq & (1 << 30)) != 0 {
         return Err(EmuError::Assertion(format!(
             "{target}: valid PQ DRM telemetry mismatch: tm={tm_pq:?}, pdec_ists=0x{pdec_ists_pq:08X}"
+        )));
+    }
+    if !tm_resv.hdr_valid || tm_resv.hdr_eotf != 2 || x_resv[rx_eotf_addr] != 2 {
+        return Err(EmuError::Assertion(format!(
+            "{target}: reserved-bits DRM EOTF not masked (& 0x07): tm={tm_resv:?}, rx_hdr_eotf=0x{:02X}",
+            x_resv[rx_eotf_addr]
         )));
     }
     if tm_unplug.hdr_valid

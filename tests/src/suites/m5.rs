@@ -272,7 +272,33 @@ fn check2_boot_descriptors_and_hid_speeds(
             [0x81, 0x06, 0x00, 0x22, var.hid_if, 0x00, 255, 0x00],
         ),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("class_pre_cfg_uvc_stall", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        HostStep::control_in("class_pre_cfg_hid_stall", hid_get(0x0301, var.hid_if, 9)),
+        HostStep::control_in(
+            "get_cfg_len2_stall",
+            [0x80, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00],
+        ),
         HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in(
+            "get_cfg_ok",
+            [0x80, 0x08, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00],
+        ),
+        HostStep::control_in(
+            "get_if_len2_stall",
+            [0x81, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00],
+        ),
+        HostStep::control_in(
+            "get_idle_bad_wval_stall",
+            [0xA1, 0x02, 0x00, 0x01, var.hid_if, 0x00, 0x01, 0x00],
+        ),
+        HostStep::control_in(
+            "get_idle_bad_wlen_stall",
+            [0xA1, 0x02, 0x00, 0x00, var.hid_if, 0x00, 0x02, 0x00],
+        ),
+        HostStep::control_in(
+            "get_idle_ok",
+            [0xA1, 0x02, 0x00, 0x00, var.hid_if, 0x00, 0x01, 0x00],
+        ),
         HostStep::snapshot("before_cfg_live"),
         HostStep::control_in("cfg_live", gd(2, 0, 2048, 0)),
         HostStep::snapshot("boot"),
@@ -395,6 +421,19 @@ fn check2_boot_descriptors_and_hid_speeds(
     )?;
 
     let pipe = m_ss.rega.get(&0xC2C0).copied().unwrap_or(0);
+    ensure(
+        res_ss.first("class_pre_cfg_uvc_stall")?.outcome.is_stall()
+            && res_ss.first("class_pre_cfg_hid_stall")?.outcome.is_stall()
+            && res_ss.first("get_cfg_len2_stall")?.outcome.is_stall()
+            && res_ss.first("get_if_len2_stall")?.outcome.is_stall()
+            && res_ss.first("get_idle_bad_wval_stall")?.outcome.is_stall()
+            && res_ss.first("get_idle_bad_wlen_stall")?.outcome.is_stall(),
+        "SS pre-config / wLength / GET_IDLE negative check did not STALL",
+    )?;
+    ensure(
+        res_ss.first_bytes("get_cfg_ok")? == [0x01] && res_ss.first_bytes("get_idle_ok")? == [0x00],
+        "SS GET_CONFIGURATION / GET_IDLE positive check mismatch",
+    )?;
     ensure(
         (pipe & 0x0102_0000) == 0x0100_0000,
         format!("S GUSB3PIPECTL0=0x{pipe:08X} (must not set SUSPHY bit 17)"),
@@ -2637,7 +2676,6 @@ fn check7_uac_3alts_and_tx_or_isolation(
     syms: &BTreeMap<String, u32>,
     target: &str,
 ) -> Result<(), EmuError> {
-    let if_ac2_addr = sym_addr(syms, "_uac_if_ac2")?;
     let sig_addr = sym_addr(syms, "_signal_present")?;
     let rx_st_addr = sym_addr(syms, "_rx_state")?;
     let is_locked = is_locked_cond(sig_addr, rx_st_addr);
@@ -2714,10 +2752,6 @@ fn check7_uac_3alts_and_tx_or_isolation(
         "ISOC EP82 HALT did not STALL",
     )?;
     let xa1 = &res.snapshot("alt1")?.x[..];
-    ensure(
-        xa1[if_ac2_addr] == 0xFF,
-        format!("uac_if_ac2=0x{:02X}, want 0xFF", xa1[if_ac2_addr]),
-    )?;
 
     ensure(
         &xa1[0xF025..0xF028] == b"\x80\x71\x02" && &xa1[0xF084..0xF087] == b"\x80\x71\x02",
@@ -2856,7 +2890,7 @@ fn check7_uac_3alts_and_tx_or_isolation(
         println!(
             "PASS M5 Check 7 (ms2130s 3-alt UAC + zero-TX/ASP isolation): \
 Alt1(576B/96k/2ch)+Alt2(192B/48k/2ch)+Alt3(576B/48k/6ch 0xD2A2/A4/A6=00), \
-if_ac2=0xFF, BUS_EXPIRY=2, AUD_DMA=0xE800/EC00, 0 TX/ASP/SAO writes"
+BUS_EXPIRY=2, AUD_DMA=0xE800/EC00, 0 TX/ASP/SAO writes"
         );
         return Ok(());
     }
@@ -2965,7 +2999,7 @@ if_ac2=0xFF, BUS_EXPIRY=2, AUD_DMA=0xE800/EC00, 0 TX/ASP/SAO writes"
 
     println!(
         "PASS M5 Check 7 (ms2131s 3-alt UAC + HDMI TX/DDC): \
-Alt1/2/3(576/192/576B, 6ch 0xD2A2/A4/A6=00), if_ac2=0xFF, BUS_EXPIRY=2, \
+Alt1/2/3(576/192/576B, 6ch 0xD2A2/A4/A6=00), BUS_EXPIRY=2, \
 48MHz SERM/DDC timing OK, dirty+DVI+fallback edid-decode=PASS"
     );
     Ok(())

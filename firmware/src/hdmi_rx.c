@@ -1009,18 +1009,15 @@ static void rx_read_drm_infoframe(void) MS_SAMEBANK
     {
         uint8_t drm_chg = (rx_hdr_valid == 0U || rx_xcmp_ne(rx_hdr_pkt, rx_hdr_tmp, 26U) != 0U)
                         ? 1U : 0U;
+#endif
         xcopy(rx_hdr_pkt, rx_hdr_tmp, 26U);
-        rx_hdr_eotf = rx_hdr_pkt[0];
+        rx_hdr_eotf = rx_hdr_pkt[0] & 0x07U;
         rx_hdr_valid = 1U;
         rx_hdr_ticks = 0U;
+#if MS_HAS_HDMI_TX
         if (drm_chg != 0U)
             hdmi_tx_sync_drm();
     }
-#else
-    xcopy(rx_hdr_pkt, rx_hdr_tmp, 26U);
-    rx_hdr_eotf = rx_hdr_pkt[0];
-    rx_hdr_valid = 1U;
-    rx_hdr_ticks = 0U;
 #endif
 }
 
@@ -1418,17 +1415,20 @@ reset_wedge:
     afifo_wedge_ticks = 0U;
 }
 
-static const __code uint8_t rx_vid_chg_ofs[10] = {
+static const __code uint8_t rx_vid_chg_ofs[13] = {
     offsetof(struct hdmi_info, hdmi_flag),
     offsetof(struct hdmi_info, color_space),
     offsetof(struct hdmi_info, color_depth),
     offsetof(struct hdmi_info, clk_rpt),
+    offsetof(struct hdmi_info, scan_info),
+    offsetof(struct hdmi_info, aspect_ratio),
     offsetof(struct hdmi_info, avi_q_yq),
     offsetof(struct hdmi_info, colorimetry),
     offsetof(struct hdmi_info, vic),
     offsetof(struct hdmi_info, avi_it_content),
     offsetof(struct hdmi_info, video_format),
     offsetof(struct hdmi_info, hdmi_vic),
+    offsetof(struct hdmi_info, structure_3d),
 };
 
 static void rx_step_locked(void) MS_SAMEBANK
@@ -1482,7 +1482,7 @@ static void rx_step_locked(void) MS_SAMEBANK
                 uint8_t k;
 
                 vid_chg = 0U;
-                for (k = 0U; k < 10U; k++) {
+                for (k = 0U; k < 13U; k++) {
                     uint8_t o = rx_vid_chg_ofs[k];
 
                     if (ti[o] != ri[o]) {

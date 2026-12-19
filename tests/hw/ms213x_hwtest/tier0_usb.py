@@ -22,23 +22,28 @@ EXPECTED_FORMATS_V2 = frozenset({"YUYV", "MJPG"})
 EXPECTED_FORMATS_V3 = frozenset({"YUYV", "NV12", "BGR3", "MJPG"})
 
 SPI_HEADER_LEN = 64
+SPI_CONT_HEADER_LEN = 0x30
 SPI_MAGIC = b"\x3c\xc3"
 
 
 def parse_spi_header(raw: bytes) -> dict[str, Any]:
-    if len(raw) < 16:
+    if len(raw) < SPI_CONT_HEADER_LEN:
         return {"valid": False, "error": f"header too short ({len(raw)} bytes)"}
     magic = raw[0:2]
     magic_ok = magic == SPI_MAGIC
     code_len_field = (raw[2] << 8) | raw[3]
-    flags = raw[4]
-    hdr_sum16 = sum(raw[:16]) & 0xFF
-    sha256_hdr = hashlib.sha256(raw[:SPI_HEADER_LEN]).hexdigest()
+    vid = (raw[4] << 8) | raw[5]
+    pid = (raw[6] << 8) | raw[7]
+    flags = raw[8]
+    hdr_sum16 = (sum(raw[0x02:0x0C]) + sum(raw[0x10:0x30])) & 0xFFFF
+    sha256_hdr = hashlib.sha256(raw[:SPI_CONT_HEADER_LEN]).hexdigest()
     return {
         "valid": magic_ok and code_len_field > 0,
         "magic_hex": magic.hex(),
         "magic_ok": magic_ok,
         "code_len_field": code_len_field,
+        "vid": vid,
+        "pid": pid,
         "flags": flags,
         "header_sum16": hdr_sum16,
         "header_sha256": sha256_hdr,

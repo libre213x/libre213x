@@ -1017,6 +1017,33 @@ pub fn build_dirty_hdmi20_edid_256() -> Vec<u8> {
     out
 }
 
+pub fn build_dirty_svd_edid_256() -> Vec<u8> {
+    let blk0 = build_base_edid_block0(BaseEdidParams::default());
+    let mut cta = [0u8; 128];
+    cta[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xF1]);
+    let mut pos = 4usize;
+    let blocks: &[&[u8]] = &[
+        &[
+            0x4F, 0x80, 91, 92, 114, 117, 118, 120, 121, 193, 194, 219, 192, 97, 16, 4,
+        ],
+        &[0x23, 0x09, 0x7F, 0x07],
+        &[0x83, 0x0F, 0x00, 0x00],
+        &[0x65, 0x03, 0x0C, 0x00, 0x10, 0x00],
+    ];
+    for blk in blocks {
+        cta[pos..pos + blk.len()].copy_from_slice(blk);
+        pos += blk.len();
+    }
+    cta[2] = pos as u8;
+    cta[pos..pos + 18].copy_from_slice(&blk0[54..72]);
+    let blk1 = edid_fix_checksum(cta);
+
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(&blk0);
+    out.extend_from_slice(&blk1);
+    out
+}
+
 pub fn build_eddc_blockmap_384() -> Vec<u8> {
     let dirty = build_dirty_hdmi20_edid_256();
     let mut b0 = [0u8; 128];

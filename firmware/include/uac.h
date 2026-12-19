@@ -13,7 +13,6 @@
 #define UAC_ENTITY_FU_OUT       5U
 #define UAC_ENTITY_OT_OUT       6U
 #endif
-#define UAC_IF_AC2_NONE         0xFFU
 #define UAC_ENTITY_IT           1U
 #define UAC_ENTITY_FU           2U
 #define UAC_ENTITY_OT           3U
@@ -31,7 +30,6 @@ extern volatile __xdata uint8_t host_aud_mute;
 extern volatile __xdata uint8_t aud_mute_dirty;
 #if MS_IS_S_SERIES
 extern volatile __xdata uint8_t aud_cfg_dirty;
-extern __xdata uint8_t uac_if_ac2;
 #if MS_UAC_OUT
 extern volatile __xdata uint8_t alt_aud_out;
 extern volatile __xdata uint8_t host_aud_out_mute;
@@ -40,7 +38,7 @@ extern volatile __xdata uint8_t aud_out_cfg_dirty;
 #endif
 
 uint16_t uac_alt_pkt_len(uint8_t alt) MS_NONBANKED;
-void uac_init(void) MS_NONBANKED;
+#define uac_init()              uac_on_reset()
 void uac_on_reset(void) MS_NONBANKED;
 void uac_on_set_config(uint8_t cfg) MS_NONBANKED;
 void uac_on_set_interface(uint8_t alt) MS_NONBANKED;

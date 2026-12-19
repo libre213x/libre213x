@@ -383,9 +383,21 @@ def run_self_tests() -> tuple[int, int]:
         validate_xdata_read(stock_v2, 0xF800, 1)
         validate_xdata_read(open_v3, 0xFB02, 1)
 
-        hdr = bytes([0x3C, 0xC3, 0x01, 0x20, 0x00]) + bytes(59)
-        parsed = parse_spi_header(hdr)
+        hdr = bytearray(48)
+        hdr[0:2] = b"\x3c\xc3"
+        hdr[2:4] = (0x0120).to_bytes(2, "big")
+        hdr[4:6] = (0x534D).to_bytes(2, "big")
+        hdr[6:8] = (0x2131).to_bytes(2, "big")
+        hdr[8] = 0x80
+        hdr[12:16] = bytes([26, 11, 24, 0])
+        hdr[16:21] = b"\x05Open"
+        parsed = parse_spi_header(bytes(hdr))
         assert parsed["valid"] is True and parsed["magic_ok"] is True
+        assert parsed["code_len_field"] == 0x0120
+        assert parsed["vid"] == 0x534D and parsed["pid"] == 0x2131 and parsed["flags"] == 0x80
+        exp_sum16 = (sum(hdr[0x02:0x0C]) + sum(hdr[0x10:0x30])) & 0xFFFF
+        assert parsed["header_sum16"] == exp_sum16
+        assert parse_spi_header(bytes(hdr[:47]))["valid"] is False
 
     test("stock_readonly_guards_and_spi_header", t_stock_guards_and_spi_header)
 

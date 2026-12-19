@@ -71,7 +71,7 @@
 
 /* Optional digital audio (SPDIFOUT / I2S Out 0xD090..0xD0AC) hook. */
 #ifndef MS_ENABLE_SPDIF_I2S_OUT
-#define MS_ENABLE_SPDIF_I2S_OUT 0
+#define MS_ENABLE_SPDIF_I2S_OUT MS_HAS_HDMI_TX
 #endif
 
 /* Optional UVC 1.0 Extension Unit (bUnitID = 4, 26 B descriptor) for MSCF keys. */

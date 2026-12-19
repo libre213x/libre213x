@@ -13,10 +13,11 @@ use crate::cpu::C51;
 use crate::fixtures::{
     BaseEdidParams, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY_SS, HID_REPORT_ALT,
     HID_REPORT_VS, SS_DEFAULT_PROBE, build_base_edid_block0, build_dirty_hdmi20_edid_256,
-    build_dvi_edid_128, build_eddc_blockmap_384, cfg_desc_v2_bm, code_cap_flags, edid_fix_checksum,
-    expected_qtab_row, gd, get_if_req, get_le32, hdmi_mode, hid_get, hid_set, load_edid_ref,
-    make_default_synth_v2_flash, make_vs_probe, make_vs_probe_q, parse_tlv, r16, r16_be, r24,
-    run_edid_decode_check, set_if_req, uac_get, uac_set, utf16_desc, uvc_get, uvc_set,
+    build_dirty_svd_edid_256, build_dvi_edid_128, build_eddc_blockmap_384, cfg_desc_v2_bm,
+    code_cap_flags, edid_fix_checksum, expected_qtab_row, gd, get_if_req, get_le32, hdmi_mode,
+    hid_get, hid_set, load_edid_ref, make_default_synth_v2_flash, make_vs_probe, make_vs_probe_q,
+    parse_tlv, r16, r16_be, r24, run_edid_decode_check, set_if_req, uac_get, uac_set, utf16_desc,
+    uvc_get, uvc_set,
 };
 use crate::periph::{ChipModel, HostStep, WaitCond};
 use crate::runner::{ProfileOptions, ProfileResult, run_flash_profile, run_profile};
@@ -1580,6 +1581,7 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
     let is_fallback_done = move |c: &C51| c.x[fsm_addr] == 0 && (c.x[0xF063] & 0x08) == 0x08;
 
     let dirty_256 = build_dirty_hdmi20_edid_256();
+    let dirty_svd_256 = build_dirty_svd_edid_256();
     let eddc_384 = build_eddc_blockmap_384();
     let dvi_128 = build_dvi_edid_128();
     let mut corrupt_256 = dirty_256.clone();
@@ -1659,7 +1661,7 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         );
     }
 
-    for (itype, exp_ver, exp_len) in [(0x82u8, 2u8, 13u8), (0x84, 1, 10), (0x81, 1, 27)] {
+    for (itype, exp_ver, exp_len) in [(0x82u8, 2u8, 13u8), (0x84, 1, 10), (0x81, 1, 5)] {
         let (ver, ilen, pkt) = m_tx
             .tx_last_if
             .get(&itype)
@@ -1720,9 +1722,44 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         HostStep::poke_xram_slice(0xEF80, 0x0300_0000u32.to_le_bytes().to_vec()),
         HostStep::wait(200_000),
         HostStep::snapshot("tx_mc_64"),
+        HostStep::poke_xram_slice(0xE3A4, 0x4008_9801u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xEF80, 0x0100_0000u32.to_le_bytes().to_vec()),
+        HostStep::hdmi_wait_cond(
+            "avi_scan_aspect",
+            WaitCond::new(|_c, m| {
+                m.tx_infoframes.iter().any(|(t, _, _, p)| {
+                    *t == 0x82 && p.len() >= 3 && (p[1] & 0x03) == 1 && ((p[2] >> 4) & 0x03) == 1
+                })
+            }),
+            1_000_000,
+        ),
+        HostStep::poke_xram_slice(0xE3E0, 0x0000_0C03u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xE368, 0x0000_0040u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xEF80, 0x0800_0000u32.to_le_bytes().to_vec()),
+        HostStep::hdmi_wait_cond(
+            "vsif_3d_0",
+            WaitCond::new(|_c, m| {
+                m.tx_infoframes
+                    .iter()
+                    .any(|(t, _, l, _)| *t == 0x81 && *l == 5)
+            }),
+            1_000_000,
+        ),
+        HostStep::poke_xram_slice(0xE368, 0x0080_0040u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xEF80, 0x0800_0000u32.to_le_bytes().to_vec()),
+        HostStep::hdmi_wait_cond(
+            "vsif_3d_8",
+            WaitCond::new(|_c, m| {
+                m.tx_infoframes
+                    .iter()
+                    .any(|(t, _, l, _)| *t == 0x81 && *l == 6)
+            }),
+            1_000_000,
+        ),
+        HostStep::snapshot("tx_3d_8"),
     ];
     let mut opts_mc = ProfileOptions::v2(4);
-    opts_mc.max_insns = Some(10_000_000);
+    opts_mc.max_insns = Some(12_000_000);
     let res_mc = run_profile(code, flash_bytes, script_mc, opts_mc)?;
     let xmc = &res_mc.snapshot("tx_mc_64")?.x[..];
     ensure!(
@@ -1741,6 +1778,46 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
         mc_avi[3] == 64,
         "AVI VIC 64 passthrough mismatch: got {} want 64",
         mc_avi[3]
+    );
+    ensure!(
+        (mc_avi[0] & 0x03) == 1 && ((mc_avi[1] >> 4) & 0x03) == 1,
+        "rx_vid_chg_ofs missed scan_info/aspect_ratio change: PB1=0x{:02X} PB2=0x{:02X}",
+        mc_avi[0],
+        mc_avi[1]
+    );
+    let vsifs: Vec<_> = res_mc
+        .model
+        .tx_infoframes
+        .iter()
+        .filter(|(t, _, _, _)| *t == 0x81)
+        .collect();
+    ensure!(
+        vsifs.iter().any(|(_, ver, ilen, pkt)| {
+            *ver == 1
+                && *ilen == 5
+                && pkt[1..6] == [0x03, 0x0C, 0x00, 0x40, 0x00]
+                && pkt
+                    .iter()
+                    .fold(0x81u8.wrapping_add(*ver).wrapping_add(*ilen), |a, &b| {
+                        a.wrapping_add(b)
+                    })
+                    == 0
+        }),
+        "missing 5 B 3D VSIF (structure_3d=0): {vsifs:02X?}"
+    );
+    ensure!(
+        vsifs.iter().any(|(_, ver, ilen, pkt)| {
+            *ver == 1
+                && *ilen == 6
+                && pkt[1..7] == [0x03, 0x0C, 0x00, 0x40, 0x80, 0x00]
+                && pkt
+                    .iter()
+                    .fold(0x81u8.wrapping_add(*ver).wrapping_add(*ilen), |a, &b| {
+                        a.wrapping_add(b)
+                    })
+                    == 0
+        }),
+        "missing 6 B 3D VSIF (structure_3d=8): {vsifs:02X?}"
     );
 
     let edid_capture: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::new(Mutex::new(BTreeMap::new()));
@@ -1799,18 +1876,34 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             2_000_000,
         ),
         HostStep::sink_hpd(true, Some(dvi_128)),
-        HostStep::hdmi_wait_cond("hp_dvi", cap_and_check("dvi_128", pred_sink_tx), 2_000_000),
+        HostStep::hdmi_wait_cond(
+            "hp_dvi",
+            cap_and_check("dvi_128", Arc::clone(&pred_sink_tx)),
+            2_000_000,
+        ),
         HostStep::snapshot("hp_dvi"),
         HostStep::sink_hpd(false, None),
         HostStep::hdmi_wait_cond("unplug_3", cap_and_check("fallback_2", pred_fb), 2_000_000),
         HostStep::snapshot("unplug_3"),
+        HostStep::sink_hpd(true, Some(dirty_svd_256)),
+        HostStep::hdmi_wait_cond(
+            "hp_svd",
+            cap_and_check("dirty_svd", pred_sink_tx),
+            2_000_000,
+        ),
+        HostStep::sink_hpd(false, None),
+        HostStep::hdmi_wait_cond(
+            "unplug_svd",
+            WaitCond::new(move |c: &C51, _m: &ChipModel| is_fallback_done(c)),
+            2_000_000,
+        ),
         HostStep::sink_hpd(true, Some(corrupt_256)),
         HostStep::wait(300_000),
         HostStep::snapshot("corrupt_sink"),
     ];
 
     let mut opts_hp = ProfileOptions::v2(4);
-    opts_hp.max_insns = Some(30_000_000);
+    opts_hp.max_insns = Some(35_000_000);
     let res_hp = run_profile(code, flash_bytes, script_hp, opts_hp)?;
     let m_hp = &res_hp.model;
     let caps = edid_capture
@@ -1821,6 +1914,24 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
     let _ed_eddc = run_edid_decode_check(&caps["eddc_384"], "eddc_384", false)?;
     let ed_dvi = run_edid_decode_check(&caps["dvi_128"], "dvi_128", false)?;
     let _ed_fb = run_edid_decode_check(&caps["fallback_2"], "fallback", false)?;
+    let _ed_svd = run_edid_decode_check(&caps["dirty_svd"], "dirty_svd", false)?;
+    let svd_cta = &caps["dirty_svd"][128..256];
+    let dtd_start = usize::from(svd_cta[2]).min(127);
+    let mut pos = 4usize;
+    let mut vdb_svds: Vec<u8> = Vec::new();
+    while pos < dtd_start {
+        let hdr = svd_cta[pos];
+        let tag = (hdr >> 5) & 0x07;
+        let blen = usize::from(hdr & 0x1F);
+        if tag == 2 {
+            vdb_svds.extend_from_slice(&svd_cta[pos + 1..pos + 1 + blen]);
+        }
+        pos += 1 + blen;
+    }
+    ensure!(
+        vdb_svds == [192, 95, 16, 4],
+        "edid_filter failed to drop svd=0x80 and >340 MHz non-4K50/60 VICs: got {vdb_svds:?}"
+    );
 
     ensure!(
         !ed_hdmi20.contains("HDMI Forum") && !ed_hdmi20.contains("YCbCr 4:2:0 Capability Map"),

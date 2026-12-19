@@ -290,12 +290,21 @@ static void ef_handle_vdb(uint8_t p, uint8_t len) MS_SAMEBANK
 
     for (k = 0U; k < len; k++) {
         uint8_t svd = edid_blk1[p + 1U + k];
-        uint8_t native = (svd <= 64U || (svd >= 129U && svd <= 192U)) ? (svd & 0x80U) : 0U;
-        uint8_t vic = (native != 0U) ? (uint8_t)(svd & 0x7FU) : svd;
+        uint8_t native;
+        uint8_t vic;
         uint8_t mapped;
         uint8_t mask;
 
-        if (vic == 0U)
+        if ((svd & 0x7FU) == 0U)
+            continue;
+        if (svd >= 129U && svd <= 192U) {
+            native = 0x80U;
+            vic = (uint8_t)(svd & 0x7FU);
+        } else {
+            native = 0U;
+            vic = svd;
+        }
+        if (vic >= 114U || vic == 91U || vic == 92U)
             continue;
         mapped = remap_4k_vic(vic);
         if (mapped != vic) {

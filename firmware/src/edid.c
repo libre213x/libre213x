@@ -50,22 +50,19 @@ void hdmi_rx_hpd_set(uint8_t ready)
     }
 }
 
-static void edid_ram_open(uint8_t open) MS_SAMEBANK
+static void edid_commit_shadow(void) MS_SAMEBANK
 {
-    if (open != 0U)
-        XBYTE[REG_EDID_GATE] |= EDID_GATE_OPEN;
-    else
-        XBYTE[REG_EDID_GATE] &= (uint8_t)~EDID_GATE_OPEN;
+    XBYTE[REG_EDID_GATE] |= EDID_GATE_OPEN;
+    xcopy(&XBYTE[REG_EDID_RAM], &XBYTE[XRAM_EDID_SHADOW], 128U);
+    xcopy(&XBYTE[REG_EDID_RAM + 128U], &XBYTE[XRAM_EDID_SHADOW + 128U], 128U);
+    XBYTE[REG_EDID_GATE] &= (uint8_t)~EDID_GATE_OPEN;
 }
 
 void edid_load_fallback_ram(void)
 {
-    edid_ram_open(1U);
-    xcopy_code(&XBYTE[REG_EDID_RAM], fallback_edid, 128U);
-    xcopy_code(&XBYTE[REG_EDID_RAM + 128U], &fallback_edid[128], 128U);
     xcopy_code(&XBYTE[XRAM_EDID_SHADOW], fallback_edid, 128U);
     xcopy_code(&XBYTE[XRAM_EDID_SHADOW + 128U], &fallback_edid[128], 128U);
-    edid_ram_open(0U);
+    edid_commit_shadow();
 }
 
 void edid_sync_src_det(uint8_t src_det)
@@ -126,6 +123,9 @@ void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks)
 {
     uint8_t hold = hold_ticks;
 
+    if (action > 2U || (action == 1U && edid_stage_valid() == 0U))
+        return;
+
     if (hold == 0U)
         hold = 30U;
     else if (hold < 10U)
@@ -133,25 +133,15 @@ void edid_apply_runtime_cmd(uint8_t action, uint8_t hold_ticks)
     else if (hold > 100U)
         hold = 100U;
 
+    hdmi_rx_hpd_set(0U);
     if (action == 1U) {
-        if (edid_stage_valid() == 0U)
-            return;
-        hdmi_rx_hpd_set(0U);
-        edid_ram_open(1U);
-        xcopy(&XBYTE[REG_EDID_RAM], &XBYTE[XRAM_EDID_STAGE], 128U);
-        xcopy(&XBYTE[REG_EDID_RAM + 128U], &XBYTE[XRAM_EDID_STAGE + 128U], 128U);
         xcopy(&XBYTE[XRAM_EDID_SHADOW], &XBYTE[XRAM_EDID_STAGE], 128U);
         xcopy(&XBYTE[XRAM_EDID_SHADOW + 128U], &XBYTE[XRAM_EDID_STAGE + 128U], 128U);
-        edid_ram_open(0U);
+        edid_commit_shadow();
         edid_runtime_override = 1U;
     } else if (action == 0U) {
         edid_runtime_override = 0U;
-        hdmi_rx_hpd_set(0U);
         edid_load_fallback_ram();
-    } else if (action == 2U) {
-        hdmi_rx_hpd_set(0U);
-    } else {
-        return;
     }
 
 #if MS_HAS_HDMI_TX

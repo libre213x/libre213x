@@ -161,7 +161,7 @@ static void ep0_send_xdata_str(const __xdata uint8_t *s) MS_NONBANKED
 static void ep0_send_u8(uint8_t v) MS_NONBANKED
 {
     ep0_scratch[0] = v;
-    ep0_send_xdata(ep0_scratch, 1U);
+    dma_write_xdata(DMA_EP0_IN_BUF, ep0_scratch, 1U);
 }
 
 #if !MS_BANKED
@@ -655,6 +655,8 @@ static void handle_set_configuration(void) MS_NONBANKED
 
 static uint8_t usb_class_if_dispatch(uint8_t is_out) MS_NONBANKED
 {
+    if (dwc.usb_state != USB_STATE_CONFIGURED)
+        return 0U;
     if ((setup.bmRequestType & 0x7FU) != 0x21U)
         return 0U;
     if (!recovery_mode) {
@@ -713,7 +715,7 @@ void usb_setup_dispatch(void) MS_NONBANKED
             return;
         case USB_REQ_GET_CONFIGURATION:
             if (setup.bmRequestType != 0x80U || setup.wValue != 0U || setup.wIndex != 0U
-                || setup.wLength == 0U || dwc.usb_state == USB_STATE_DEFAULT)
+                || setup.wLength != 1U || dwc.usb_state == USB_STATE_DEFAULT)
                 goto stall;
             ep0_send_u8((dwc.usb_state == USB_STATE_CONFIGURED) ? 1U : 0U);
             return;
@@ -721,7 +723,7 @@ void usb_setup_dispatch(void) MS_NONBANKED
             handle_set_configuration();
             return;
         case USB_REQ_GET_INTERFACE:
-            if (usb_std_if_ok(0x81U) == 0U || setup.wValue != 0U || setup.wLength == 0U)
+            if (usb_std_if_ok(0x81U) == 0U || setup.wValue != 0U || setup.wLength != 1U)
                 goto stall;
             if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS)
                 ep0_send_u8(alt_aud);

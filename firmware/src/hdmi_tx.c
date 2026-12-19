@@ -180,6 +180,7 @@ static void tx_send_audio(void) MS_SAMEBANK
 
 static void tx_send_vsif(void) MS_SAMEBANK
 {
+    uint8_t vlen;
 #if MS_TX_CTRL_CAPABLE && MS_IS_S_SERIES
     uint8_t vmode = (uint8_t)((tx_ctrl.mode_flags & TX_MODE_VSIF_MASK) >> TX_MODE_VSIF_SHIFT);
 #endif
@@ -205,14 +206,15 @@ static void tx_send_vsif(void) MS_SAMEBANK
     if (rx_info.video_format == 0U)
         return;
 
-    xzero(tx_if_buf, 27U);
+    vlen = (rx_info.video_format == 2U && rx_info.structure_3d >= 8U) ? 6U : 5U;
+    xzero(tx_if_buf, vlen);
     tx_if_buf[0] = 0x03U;
     tx_if_buf[1] = 0x0CU;
     tx_if_buf[3] = (uint8_t)(rx_info.video_format << 5);
     tx_if_buf[4] = (rx_info.video_format == 1U)
                  ? rx_info.hdmi_vic
                  : (uint8_t)(rx_info.structure_3d << 4);
-    tx_send_infoframe(INFO_TYPE_VSIF, 1U, 27U);
+    tx_send_infoframe(INFO_TYPE_VSIF, 1U, vlen);
     XBYTE[REG_TX_PKT_CFG] |= 0x01U;
 }
 

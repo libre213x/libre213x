@@ -14,8 +14,6 @@ volatile __xdata uint8_t host_aud_mute;
 volatile __xdata uint8_t aud_mute_dirty;
 #if MS_IS_S_SERIES
 volatile __xdata uint8_t aud_cfg_dirty;
-/* Avoid stock S if_ac2==2 collision with AudioControl IF 2 when UAC OUT is absent. */
-__xdata uint8_t uac_if_ac2;
 #if MS_UAC_OUT
 volatile __xdata uint8_t alt_aud_out;
 volatile __xdata uint8_t host_aud_out_mute;
@@ -49,22 +47,6 @@ uint16_t uac_alt_pkt_len(uint8_t alt) MS_NONBANKED
 #else
     (void)alt;
     return DMA_AUD_IN_PKT_LEN;
-#endif
-}
-
-void uac_init(void) MS_NONBANKED
-{
-    alt_aud = 0U;
-    host_aud_mute = 0U;
-    aud_mute_dirty = 1U;
-#if MS_IS_S_SERIES
-    aud_cfg_dirty = 1U;
-    uac_if_ac2 = UAC_IF_AC2_NONE;
-#if MS_UAC_OUT
-    alt_aud_out = 0U;
-    host_aud_out_mute = 0U;
-    aud_out_cfg_dirty = 1U;
-#endif
 #endif
 }
 

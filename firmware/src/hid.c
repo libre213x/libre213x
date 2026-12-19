@@ -791,10 +791,14 @@ static void hid_bulk_out(void) MS_NONBANKED
                 dwc.ep0_stall = 1U;
                 return;
             }
+#if MS_IS_S_SERIES
             if (recovery_mode) {
+#endif
                 hid_spi_todo -= rem;
                 spi_ensure_ready();
+#if MS_IS_S_SERIES
             }
+#endif
 #if MS_IS_S_SERIES && MS_DEMO_HOOKS && MS_DEMO_HID_SDRAM_UPLOAD
             else {
                 hid_sdram_todo -= rem;
@@ -849,28 +853,23 @@ void hid_class_setup(void) MS_NONBANKED
             hid_bulk_in();
             return;
         }
-#if MS_IS_S_SERIES
-        /* S-series strictly rejects wValue == 0x0300; Report ID 1 only for commands. */
+#if !MS_IS_S_SERIES
+        if (!recovery_mode) {
+            /* Accept 0x0300 (hidraw) and any 8B feature report (0x0301/hsdaoh 0x03xx); stall 9B 0x0301. */
+            if (setup.wValue != HID_REPORT_FEATURE_0
+                && !(setup.wValue_hi == 0x03U && setup.wLength == 8U))
+                goto stall;
+            if (setup.wLength > 8U)
+                setup.wLength = 8U;
+            dma_write_xdata(DMA_EP0_IN_BUF, cmd_buf, setup.wLength);
+            return;
+        }
+#endif
+        /* Strictly reject wValue != 0x0301; Report ID 1 only for commands. */
         if (setup.wValue != HID_REPORT_FEATURE_1)
             goto stall;
         hid_stage_numbered_reply();
         return;
-#else
-        if (recovery_mode) {
-            if (setup.wValue != HID_REPORT_FEATURE_1)
-                goto stall;
-            hid_stage_numbered_reply();
-            return;
-        }
-        /* Accept 0x0300 (hidraw) and any 8B feature report (0x0301/hsdaoh 0x03xx); stall 9B 0x0301. */
-        if (setup.wValue != HID_REPORT_FEATURE_0
-            && !(setup.wValue_hi == 0x03U && setup.wLength == 8U))
-            goto stall;
-        if (setup.wLength > 8U)
-            setup.wLength = 8U;
-        dma_write_xdata(DMA_EP0_IN_BUF, cmd_buf, setup.wLength);
-        return;
-#endif
     }
 
     if (setup.bRequest == HID_REQ_SET_REPORT) {
@@ -926,37 +925,32 @@ void hid_class_setup(void) MS_NONBANKED
             dwc.ep0_bulk = 1U;
             return;
         }
-#if MS_IS_S_SERIES
+#if !MS_IS_S_SERIES
+        if (!recovery_mode) {
+            if (setup.wValue_hi != 0x03U || setup.wLength != 8U)
+                goto stall;
+            return;
+        }
+#endif
         /* Strictly STALL wValue == 0x0300 and malformed reports with 0 SPI writes.
          * Accept padded SET_REPORT(0x0301) up to 4096 B from OS HID stacks. */
         if (setup.wValue != HID_REPORT_FEATURE_1
             || setup.wLength < 9U || setup.wLength > 4096U)
             goto stall;
         if (setup.wLength > dwc.eps[0].maxpacket) {
+#if MS_IS_S_SERIES
             if (!recovery_mode && (stream_live != 0U || video_running != 0U))
                 goto stall;
+#endif
             dwc.ep0_bulk = 1U;
         }
-#else
-        if (recovery_mode) {
-            if (setup.wValue != HID_REPORT_FEATURE_1
-                || setup.wLength < 9U || setup.wLength > 4096U)
-                goto stall;
-            if (setup.wLength > dwc.eps[0].maxpacket)
-                dwc.ep0_bulk = 1U;
-        } else {
-            if (setup.wValue_hi != 0x03U || setup.wLength != 8U)
-                goto stall;
-        }
-#endif
         return;
     }
 
     if (setup.bRequest == HID_REQ_GET_IDLE) {
-        if (setup.bmRequestType != 0xA1U || setup.wLength == 0U)
+        if (setup.bmRequestType != 0xA1U || setup.wValue_hi != 0U || setup.wLength != 1U)
             goto stall;
         hid_tx[0] = hid_idle_4ms;
-        setup.wLength = 1U;
         dma_write_xdata(DMA_EP0_IN_BUF, hid_tx, 1U);
         return;
     }
@@ -1000,21 +994,19 @@ void hid_class_out_complete(void) MS_NONBANKED
         return;
     }
 
+#if !MS_IS_S_SERIES
+    if (!recovery_mode) {
+        dma_read_xdata(DMA_EP0_OUT_BUF, cmd_buf, 8U);
+    } else
+#endif
+    {
 #if MS_IS_S_SERIES
-    if (setup.wValue != HID_REPORT_FEATURE_1
-        || setup.wLength < 9U || setup.wLength > 4096U) {
-        dwc.ep0_stall = 1U;
-        return;
-    }
-    dma_read_xdata(dwc.ep0_bulk ? DMA_HID_BULK_OUT : DMA_EP0_OUT_BUF, hid_rx, 9U);
-    if (hid_rx[0] != 0x01U) {
-        dwc.ep0_stall = 1U;
-        return;
-    }
-    for (i = 0U; i < 8U; i++)
-        cmd_buf[i] = hid_rx[1U + i];
-#else
-    if (recovery_mode) {
+        if (setup.wValue != HID_REPORT_FEATURE_1
+            || setup.wLength < 9U || setup.wLength > 4096U) {
+            dwc.ep0_stall = 1U;
+            return;
+        }
+#endif
         dma_read_xdata(dwc.ep0_bulk ? DMA_HID_BULK_OUT : DMA_EP0_OUT_BUF, hid_rx, 9U);
         if (hid_rx[0] != 0x01U) {
             dwc.ep0_stall = 1U;
@@ -1022,10 +1014,7 @@ void hid_class_out_complete(void) MS_NONBANKED
         }
         for (i = 0U; i < 8U; i++)
             cmd_buf[i] = hid_rx[1U + i];
-    } else {
-        dma_read_xdata(DMA_EP0_OUT_BUF, cmd_buf, 8U);
     }
-#endif
 
     vendor_cmd_exec();
 }

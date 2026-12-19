@@ -191,12 +191,6 @@ def _ijg_qs(q: int) -> int:
     return (5000 // q) if q < 50 else (200 - 2 * q)
 
 
-def _ijg_scale(val: int, q: int) -> int:
-    qs = _ijg_qs(q)
-    qv = (val * qs + 50) // 100
-    return max(1, min(255, qv))
-
-
 def gen_mjpeg_qtab(data_path: Path, out_path: Path) -> None:
     spec = json.loads(data_path.read_text(encoding="utf-8"))
     luma_r: list[int] = spec["itu_t81_luma_raster"]
@@ -284,7 +278,7 @@ def gen_video_modes(data_path: Path, out_path: Path) -> None:
     out_path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _validate_config_desc(cfg: bytes, is_ss: bool, label: str) -> None:
+def _validate_config_desc(cfg: bytes, is_ss: bool, hid_report_len: int, label: str) -> None:
     """Enforce USB/HID 1.11, UVC MJPEG, and UAC IAD invariants at build time."""
     if len(cfg) < 9 or cfg[0] != 9 or cfg[1] != 0x02:
         raise ValueError(f"{label}: invalid configuration header")
@@ -295,6 +289,7 @@ def _validate_config_desc(cfg: bytes, is_ss: bool, label: str) -> None:
     cur_if_class = 0
     cur_if_subclass = 0
     in_hid_if = False
+    hid_desc_seen = False
     hid_eps_seen = 0
     hid_intr_in_seen = False
     expect_ss_comp = False
@@ -308,11 +303,12 @@ def _validate_config_desc(cfg: bytes, is_ss: bool, label: str) -> None:
                 raise ValueError(f"{label}: missing SS Endpoint Companion at offset {ofs}")
             expect_ss_comp = False
         if dtype == 0x04 and blen == 9:
-            if in_hid_if and not hid_intr_in_seen:
-                raise ValueError(f"{label}: HID interface missing Interrupt IN endpoint")
+            if in_hid_if and (not hid_desc_seen or not hid_intr_in_seen):
+                raise ValueError(f"{label}: incomplete HID interface")
             cur_if_class = cfg[ofs + 5]
             cur_if_subclass = cfg[ofs + 6]
             in_hid_if = cur_if_class == 0x03
+            hid_desc_seen = False
             hid_eps_seen = 0
             hid_intr_in_seen = False
             if in_hid_if and cfg[ofs + 4] < 1:
@@ -332,20 +328,55 @@ def _validate_config_desc(cfg: bytes, is_ss: bool, label: str) -> None:
         elif dtype == 0x0B and blen == 8 and cfg[ofs + 4] == 0x01:
             if cfg[ofs + 5] != 0x01:
                 raise ValueError(f"{label}: UAC IAD bFunctionSubClass {cfg[ofs + 5]:#x} != 0x01")
-        elif (
-            dtype == 0x24
-            and cur_if_class == 0x0E
-            and cur_if_subclass == 0x02
-            and blen == 11
-            and cfg[ofs + 2] == 0x06
-        ):
-            if cfg[ofs + 5] != 0x00:
-                raise ValueError(f"{label}: VS_FORMAT_MJPEG bmFlags {cfg[ofs + 5]:#x} != 0x00")
+        elif dtype == 0x21 and in_hid_if:
+            if blen != 9:
+                raise ValueError(f"{label}: HID descriptor length {blen} != 9")
+            rep_len = cfg[ofs + 7] | (cfg[ofs + 8] << 8)
+            if rep_len != hid_report_len:
+                raise ValueError(
+                    f"{label}: HID wDescriptorLength {rep_len} != {hid_report_len}"
+                )
+            hid_desc_seen = True
+        elif dtype == 0x24:
+            if blen < 3:
+                raise ValueError(f"{label}: truncated CS_INTERFACE at offset {ofs}")
+            sub = cfg[ofs + 2]
+            if sub == 0x01 and (
+                (cur_if_class == 0x0E and cur_if_subclass in (0x01, 0x02))
+                or (cur_if_class == 0x01 and cur_if_subclass == 0x01)
+            ):
+                len_ofs = 4 if (cur_if_class == 0x0E and cur_if_subclass == 0x02) else 5
+                if blen < len_ofs + 2:
+                    raise ValueError(f"{label}: truncated CS header at offset {ofs}")
+                hdr_total = cfg[ofs + len_ofs] | (cfg[ofs + len_ofs + 1] << 8)
+                blk_total = 0
+                scan = ofs
+                while scan < len(cfg):
+                    slen = cfg[scan]
+                    if slen < 2 or scan + slen > len(cfg):
+                        raise ValueError(f"{label}: truncated CS_INTERFACE at offset {scan}")
+                    if cfg[scan + 1] != 0x24:
+                        break
+                    blk_total += slen
+                    scan += slen
+                if hdr_total != blk_total:
+                    raise ValueError(
+                        f"{label}: CS header ({cur_if_class:#x}/{cur_if_subclass:#x}) "
+                        f"wTotalLength {hdr_total} != {blk_total}"
+                    )
+            if (
+                cur_if_class == 0x0E
+                and cur_if_subclass == 0x02
+                and blen == 11
+                and sub == 0x06
+            ):
+                if cfg[ofs + 5] != 0x00:
+                    raise ValueError(f"{label}: VS_FORMAT_MJPEG bmFlags {cfg[ofs + 5]:#x} != 0x00")
         ofs += blen
     if expect_ss_comp:
         raise ValueError(f"{label}: trailing endpoint missing SS Endpoint Companion")
-    if in_hid_if and (hid_eps_seen < 1 or not hid_intr_in_seen):
-        raise ValueError(f"{label}: HID interface missing Interrupt IN endpoint")
+    if in_hid_if and (not hid_desc_seen or hid_eps_seen < 1 or not hid_intr_in_seen):
+        raise ValueError(f"{label}: HID interface missing descriptor or Interrupt IN endpoint")
 
 
 def _build_config_desc(
@@ -568,7 +599,7 @@ def _build_config_desc(
     total_len = 9 + len(body)
     cfg_hdr = bytes((0x09, 0x02)) + _u16le(total_len) + bytes((num_if, 0x01, 0x00, 0x80, cfg["max_power"]))
     out = bytes(cfg_hdr + body)
-    _validate_config_desc(out, is_ss, "cfg_ss" if is_ss else "cfg_hs")
+    _validate_config_desc(out, is_ss, cfg["hid_report_len"], "cfg_ss" if is_ss else "cfg_hs")
     return out, hid_ofs
 
 
@@ -597,11 +628,16 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
         + bytes((0x01, 0x01, 0x00, 0x80, rec_cfg["max_power"]))
         + rec_if_hid_ep
     )
-    _validate_config_desc(cfg_recovery_ss, True, "cfg_recovery_ss")
-    _validate_config_desc(cfg_recovery_hs, False, "cfg_recovery_hs")
+    _validate_config_desc(cfg_recovery_ss, True, rec_cfg["hid_report_len"], "cfg_recovery_ss")
+    _validate_config_desc(cfg_recovery_hs, False, rec_cfg["hid_report_len"], "cfg_recovery_hs")
 
     hid_alt = bytes(spec["hid_reports"]["alt"])
     hid_vs = bytes(spec["hid_reports"]["vs"])
+    assert rec_cfg["hid_report_len"] == len(hid_vs)
+    for k in ("m5_ss", "m5_hs"):
+        assert spec["configs"][k]["hid_report_len"] == len(hid_vs)
+    for k in ("m3_ss", "m3_hs"):
+        assert spec["configs"][k]["hid_report_len"] == len(hid_alt)
 
     strs = spec["strings"]
     str_langid = bytes((0x04, 0x03)) + _u16le(strs["langid"])

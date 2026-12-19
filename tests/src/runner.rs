@@ -454,7 +454,7 @@ where
                 script_len
             )));
         }
-        if model.cfg.unarmed_setup.is_none() && model.unarmed != 0 {
+        if model.unarmed != 0 {
             return Err(EmuError::Assertion(format!(
                 "unarmed SETUP count = {}",
                 model.unarmed

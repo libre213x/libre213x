@@ -844,7 +844,6 @@ pub struct ChipModelConfig {
     pub is_s_series: bool,
     pub f620_self_clear: bool,
     pub speed: u8,
-    pub unarmed_setup: Option<u16>,
     pub ring_restart: bool,
     pub gap: u64,
     pub p2_pin_mask: u8,
@@ -881,7 +880,6 @@ impl Default for ChipModelConfig {
             is_s_series: false,
             f620_self_clear: false,
             speed: 4,
-            unarmed_setup: None,
             ring_restart: false,
             gap: 8_000,
             p2_pin_mask: 0xFF,
@@ -1528,20 +1526,6 @@ impl ChipModel {
                 pin_mux: cpu.x[0xF01F],
                 kind,
             });
-        }
-    }
-
-    #[allow(dead_code)]
-    #[inline]
-    fn fixed_mask(&self, addr: u16) -> Option<(u8, u8)> {
-        if addr == 0xF054 {
-            Some((0x00, 0x01))
-        } else if (0xF900..0xFA00).contains(&addr) || (0xE0D8..0xE0E0).contains(&addr) {
-            Some((0x00, 0x00))
-        } else if addr == 0xF620 && (self.cfg.f620_self_clear || self.cfg.is_s_series) {
-            Some((0xFE, 0x00))
-        } else {
-            None
         }
     }
 
@@ -2722,10 +2706,9 @@ impl ChipModel {
             return;
         }
 
-        let can_send = self.setup_trb.is_some() || (self.idle && self.cfg.unarmed_setup.is_some());
-        if !can_send {
+        let Some(t) = self.setup_trb.take() else {
             return;
-        }
+        };
 
         let step = self.script[self.idx].clone();
         self.idx += 1;
@@ -2733,14 +2716,8 @@ impl ChipModel {
             unreachable!();
         };
         self.idle = false;
-        let bpl = if let Some(t) = self.setup_trb.take() {
-            let b = (get_le32(&*self.bm, t) & 0xFFFF) as usize;
-            self.trb_done(t, 0);
-            b
-        } else {
-            self.unarmed += 1;
-            usize::from(self.cfg.unarmed_setup.unwrap())
-        };
+        let bpl = (get_le32(&*self.bm, t) & 0xFFFF) as usize;
+        self.trb_done(t, 0);
         self.bm[bpl..bpl + 8].copy_from_slice(&setup);
         let wlen = u16::from_le_bytes([setup[6], setup[7]]);
         self.cur = Some(ActiveTransfer {

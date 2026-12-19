@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -16,6 +17,7 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 import check_static  # noqa: E402
+import gen_fw_data  # noqa: E402
 from mkimage import (  # noqa: E402
     EDID_HEADER,
     HEADER_LEN,
@@ -404,6 +406,65 @@ class CheckStaticHardeningTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(FwtoolError, r"_main call-graph parse incomplete"):
             check_static.check_isr_oseg_and_calls(self._tmp, True, v3_syms, "t__")
+
+    def test_validate_config_desc_catches_header_and_hid_mismatches(self) -> None:
+        spec_path = Path(__file__).resolve().parent.parent / "firmware" / "data" / "usb_descriptors.json"
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        hid_len = spec["configs"]["m5_ss"]["hid_report_len"]
+        cfg, _ = gen_fw_data._build_config_desc(spec, "m5_ss", True, False, False)
+        gen_fw_data._validate_config_desc(cfg, True, hid_len, "m5_ss_valid")
+
+        offsets: dict[str, tuple[int, str]] = {}
+        ofs = 0
+        cur_cls = 0
+        cur_sub = 0
+        while ofs < len(cfg):
+            blen = cfg[ofs]
+            dtype = cfg[ofs + 1]
+            if dtype == 0x04 and blen == 9:
+                cur_cls = cfg[ofs + 5]
+                cur_sub = cfg[ofs + 6]
+            elif dtype == 0x24 and cfg[ofs + 2] == 0x01:
+                if (cur_cls, cur_sub) == (0x0E, 0x01):
+                    offsets["vc_header"] = (ofs + 5, r"CS header \(0xe/0x1\) wTotalLength")
+                elif (cur_cls, cur_sub) == (0x0E, 0x02):
+                    offsets["vs_input_header"] = (ofs + 4, r"CS header \(0xe/0x2\) wTotalLength")
+                elif (cur_cls, cur_sub) == (0x01, 0x01):
+                    offsets["ac_header"] = (ofs + 5, r"CS header \(0x1/0x1\) wTotalLength")
+            elif dtype == 0x21 and cur_cls == 0x03:
+                offsets["hid_desc"] = (ofs + 7, r"HID wDescriptorLength")
+            ofs += blen
+
+        self.assertEqual(
+            set(offsets.keys()),
+            {"vc_header", "vs_input_header", "ac_header", "hid_desc"},
+        )
+        for name, (mut_ofs, pattern) in offsets.items():
+            mut = bytearray(cfg)
+            mut[mut_ofs] ^= 0x01
+            with self.subTest(case=name):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    gen_fw_data._validate_config_desc(bytes(mut), True, hid_len, name)
+
+        with self.assertRaisesRegex(ValueError, r"HID wDescriptorLength"):
+            gen_fw_data._validate_config_desc(cfg, True, hid_len + 1, "hid_len_mismatch")
+
+        # 1-byte truncated CS_INTERFACE trailer after VC_HEADER must raise ValueError, not IndexError.
+        vc_hdr_end = offsets["vc_header"][0] + 2
+        vc_hdr_ofs = vc_hdr_end - 7
+        vc_hdr_len = cfg[vc_hdr_ofs]
+        trunc_trailer = bytearray(cfg[: vc_hdr_ofs + vc_hdr_len] + b"\x02")
+        trunc_trailer[2] = len(trunc_trailer) & 0xFF
+        trunc_trailer[3] = (len(trunc_trailer) >> 8) & 0xFF
+        with self.assertRaisesRegex(ValueError, r"truncated CS_INTERFACE"):
+            gen_fw_data._validate_config_desc(bytes(trunc_trailer), False, hid_len, "cs_trunc_1b")
+
+        # CS_INTERFACE descriptor with blen < 3 must raise ValueError, not IndexError.
+        short_cs = bytearray(cfg[:vc_hdr_ofs] + b"\x02\x24")
+        short_cs[2] = len(short_cs) & 0xFF
+        short_cs[3] = (len(short_cs) >> 8) & 0xFF
+        with self.assertRaisesRegex(ValueError, r"truncated CS_INTERFACE"):
+            gen_fw_data._validate_config_desc(bytes(short_cs), False, hid_len, "cs_blen_2")
 
 
 if __name__ == "__main__":

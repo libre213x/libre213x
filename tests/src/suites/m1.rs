@@ -311,9 +311,43 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         HostStep::control_in("str1", gd(3, 1, 255, 0x0409)),
         HostStep::control_in("str2", gd(3, 2, 255, 0x0409)),
         HostStep::control_in("str3", gd(3, 3, 255, 0x0409)),
+        HostStep::control_in("class_pre_cfg_uvc_stall", uvc_get(0x81, 1, 0, 1, 26, 0)),
+        HostStep::control_in("class_pre_cfg_hid_stall", hid_get(0x0300, 4, 8)),
+        HostStep::control_in(
+            "get_cfg_len2_stall",
+            [0x80, 0x08, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00],
+        ),
+        HostStep::control_in(
+            "get_cfg_len0_stall",
+            [0x80, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
         HostStep::control_in(
             "set_config",
             [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "get_cfg_ok",
+            [0x80, 0x08, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00],
+        ),
+        HostStep::control_in(
+            "get_if_len2_stall",
+            [0x81, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00],
+        ),
+        HostStep::control_in(
+            "get_if_len0_stall",
+            [0x81, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "get_idle_bad_wval_stall",
+            [0xA1, 0x02, 0x00, 0x01, 0x04, 0x00, 0x01, 0x00],
+        ),
+        HostStep::control_in(
+            "get_idle_bad_wlen_stall",
+            [0xA1, 0x02, 0x00, 0x00, 0x04, 0x00, 0x02, 0x00],
+        ),
+        HostStep::control_in(
+            "get_idle_ok",
+            [0xA1, 0x02, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00],
         ),
         HostStep::control_in("hid_desc", [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00]),
         HostStep::control_in(
@@ -622,6 +656,22 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
 
     expect_stall(&res, "set_sel_def_stall")?;
     expect_stall(&res, "get_st_if_addr_stall")?;
+    expect_stall(&res, "class_pre_cfg_uvc_stall")?;
+    expect_stall(&res, "class_pre_cfg_hid_stall")?;
+    expect_stall(&res, "get_cfg_len2_stall")?;
+    expect_stall(&res, "get_cfg_len0_stall")?;
+    ensure!(
+        expect_data(&res, "get_cfg_ok")? == [0x01],
+        "get_cfg_ok mismatch"
+    );
+    expect_stall(&res, "get_if_len2_stall")?;
+    expect_stall(&res, "get_if_len0_stall")?;
+    expect_stall(&res, "get_idle_bad_wval_stall")?;
+    expect_stall(&res, "get_idle_bad_wlen_stall")?;
+    ensure!(
+        expect_data(&res, "get_idle_ok")? == [0x00],
+        "get_idle_ok mismatch"
+    );
     expect_stall(&res, "get_st_len1_stall")?;
     expect_stall(&res, "rem_wake_stall")?;
     expect_stall(&res, "test_mode_ss_stall")?;
