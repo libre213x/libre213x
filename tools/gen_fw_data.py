@@ -284,6 +284,70 @@ def gen_video_modes(data_path: Path, out_path: Path) -> None:
     out_path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def _validate_config_desc(cfg: bytes, is_ss: bool, label: str) -> None:
+    """Enforce USB/HID 1.11, UVC MJPEG, and UAC IAD invariants at build time."""
+    if len(cfg) < 9 or cfg[0] != 9 or cfg[1] != 0x02:
+        raise ValueError(f"{label}: invalid configuration header")
+    w_total = cfg[2] | (cfg[3] << 8)
+    if w_total != len(cfg):
+        raise ValueError(f"{label}: wTotalLength {w_total} != {len(cfg)}")
+    ofs = 0
+    cur_if_class = 0
+    cur_if_subclass = 0
+    in_hid_if = False
+    hid_eps_seen = 0
+    hid_intr_in_seen = False
+    expect_ss_comp = False
+    while ofs < len(cfg):
+        blen = cfg[ofs]
+        if blen < 2 or ofs + blen > len(cfg):
+            raise ValueError(f"{label}: truncated descriptor at offset {ofs}")
+        dtype = cfg[ofs + 1]
+        if expect_ss_comp:
+            if dtype != 0x30 or blen != 6:
+                raise ValueError(f"{label}: missing SS Endpoint Companion at offset {ofs}")
+            expect_ss_comp = False
+        if dtype == 0x04 and blen == 9:
+            if in_hid_if and not hid_intr_in_seen:
+                raise ValueError(f"{label}: HID interface missing Interrupt IN endpoint")
+            cur_if_class = cfg[ofs + 5]
+            cur_if_subclass = cfg[ofs + 6]
+            in_hid_if = cur_if_class == 0x03
+            hid_eps_seen = 0
+            hid_intr_in_seen = False
+            if in_hid_if and cfg[ofs + 4] < 1:
+                raise ValueError(f"{label}: HID interface bNumEndpoints < 1 (HID 1.11 4.4)")
+        elif dtype == 0x05 and blen >= 7:
+            if is_ss:
+                expect_ss_comp = True
+            if in_hid_if:
+                hid_eps_seen += 1
+                ep_addr = cfg[ofs + 2]
+                bm_attr = cfg[ofs + 3]
+                b_interval = cfg[ofs + 6]
+                if (ep_addr & 0x80) != 0 and (bm_attr & 0x03) == 0x03:
+                    hid_intr_in_seen = True
+                    if b_interval == 0 or b_interval > 8:
+                        raise ValueError(f"{label}: HID Intr IN bInterval {b_interval} > 8")
+        elif dtype == 0x0B and blen == 8 and cfg[ofs + 4] == 0x01:
+            if cfg[ofs + 5] != 0x01:
+                raise ValueError(f"{label}: UAC IAD bFunctionSubClass {cfg[ofs + 5]:#x} != 0x01")
+        elif (
+            dtype == 0x24
+            and cur_if_class == 0x0E
+            and cur_if_subclass == 0x02
+            and blen == 11
+            and cfg[ofs + 2] == 0x06
+        ):
+            if cfg[ofs + 5] != 0x00:
+                raise ValueError(f"{label}: VS_FORMAT_MJPEG bmFlags {cfg[ofs + 5]:#x} != 0x00")
+        ofs += blen
+    if expect_ss_comp:
+        raise ValueError(f"{label}: trailing endpoint missing SS Endpoint Companion")
+    if in_hid_if and (hid_eps_seen < 1 or not hid_intr_in_seen):
+        raise ValueError(f"{label}: HID interface missing Interrupt IN endpoint")
+
+
 def _build_config_desc(
     spec: dict[str, Any],
     cfg_key: str,
@@ -503,7 +567,9 @@ def _build_config_desc(
 
     total_len = 9 + len(body)
     cfg_hdr = bytes((0x09, 0x02)) + _u16le(total_len) + bytes((num_if, 0x01, 0x00, 0x80, cfg["max_power"]))
-    return bytes(cfg_hdr + body), hid_ofs
+    out = bytes(cfg_hdr + body)
+    _validate_config_desc(out, is_ss, "cfg_ss" if is_ss else "cfg_hs")
+    return out, hid_ofs
 
 
 def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
@@ -531,6 +597,8 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
         + bytes((0x01, 0x01, 0x00, 0x80, rec_cfg["max_power"]))
         + rec_if_hid_ep
     )
+    _validate_config_desc(cfg_recovery_ss, True, "cfg_recovery_ss")
+    _validate_config_desc(cfg_recovery_hs, False, "cfg_recovery_hs")
 
     hid_alt = bytes(spec["hid_reports"]["alt"])
     hid_vs = bytes(spec["hid_reports"]["vs"])

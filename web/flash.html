@@ -17,6 +17,7 @@ pre.cmd { height: auto; }
 <p><a href="index.html">Home</a> | <b>Flasher</b> | <a href="config.html">Config</a> | <a href="patch.html">Patcher</a> | <a href="https://github.com/libre213x/libre213x/releases">Releases</a> | <a href="https://github.com/libre213x/libre213x">Source Code</a></p>
 <hr>
 <p>Back up or flash firmware over USB. Works on stock and libre213x.</p>
+<p><b>Experimental:</b> Browser flashing is provided as-is. On Linux and macOS, prefer the tested <a href="https://github.com/libre213x/libre213x/releases">ms213xtool CLI</a> (or <code>cargo install ms213xtool</code>).</p>
 <p><button id="btn-connect" type="button">Connect</button> <span id="device-status">Not connected</span></p>
 <p id="release-row" hidden><label for="release-version">Release:</label> <select id="release-version" disabled></select> <label for="release-select">Image:</label> <select id="release-select" disabled></select> <span id="release-status"></span></p>
 <p><label for="file-input">Or local .bin:</label> <input id="file-input" type="file" accept=".bin"> <span id="image-status"></span></p>
