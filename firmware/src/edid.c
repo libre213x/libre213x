@@ -110,7 +110,10 @@ static uint8_t edid_stage_valid(void) MS_SAMEBANK
     if (edid_sum_128(&XBYTE[XRAM_EDID_STAGE]) != 0U)
         return 0U;
 
-    if (XBYTE[XRAM_EDID_STAGE + 126U] >= 1U) {
+    if (XBYTE[XRAM_EDID_STAGE + 126U] > 1U)
+        return 0U;
+
+    if (XBYTE[XRAM_EDID_STAGE + 126U] == 1U) {
         if (edid_sum_128(&XBYTE[XRAM_EDID_STAGE + 128U]) != 0U)
             return 0U;
     } else {

@@ -242,7 +242,14 @@ static void ef_handle_adb(uint8_t p, uint8_t len) MS_SAMEBANK
         if ((s0 & 0x07U) > 1U)
             s0 = (s0 & 0xF8U) | 0x01U;
 #endif
+#if MS_IS_S_SERIES
         s1 &= 0x7FU;
+#else
+        /* V2 RX audio FIFO wedges above 48 kHz; clamp LPCM rates to 32/44.1/48 kHz. */
+        s1 &= 0x07U;
+        if (s1 == 0U)
+            continue;
+#endif
         s2 &= 0x07U;
 
         while (mp < mend) {

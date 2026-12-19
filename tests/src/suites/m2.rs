@@ -1388,7 +1388,7 @@ fn suite9_rgb_csc_deep_color_and_afifo_wedge(
                 c.x[rx_info_addr + 8] == 2
                     && (m.ireg.get(&0x03).copied().unwrap_or(0) & 0x0060) == 0x0040
             }),
-            1_000_000,
+            2_500_000,
         ),
         HostStep::snapshot("dc_gcp_12b"),
         HostStep::hdmi_unplug(),

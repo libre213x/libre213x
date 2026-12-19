@@ -934,19 +934,27 @@ static void hdmi_rx_read_tmp_config(void) MS_SAMEBANK
 
     tmp_info.color_depth = hdmi_rx_read_color_depth(tmp_info.color_space);
 
-    rx_r32(RX_PKT_VSI0);
-    vfmt = (uint8_t)((rx_u32[0] >> 5) & 0x07U);
-    tmp_info.video_format = (vfmt == 1U || vfmt == 2U) ? vfmt : 0U;
-    tmp_info.hdmi_vic     = (vfmt == 1U) ? rx_u32[1] : 0U;
-    tmp_info.structure_3d = (vfmt == 2U) ? (uint8_t)((rx_u32[2] >> 4) & 0x0FU) : 0U;
+    rx_r32(RX_PKT_VSI_ST0);
+#if MS_IS_S_SERIES && MS_HAS_HDMI_TX
+    xcopy(rx_vsi_pkt, rx_u32, 3U);
+#endif
+    if (rx_u32[0] == 0x03U && rx_u32[1] == 0x0CU && rx_u32[2] == 0x00U) {
+        rx_r32(RX_PKT_VSI0);
+        vfmt = (uint8_t)((rx_u32[0] >> 5) & 0x07U);
+        tmp_info.video_format = (vfmt == 1U || vfmt == 2U) ? vfmt : 0U;
+        tmp_info.hdmi_vic     = (vfmt == 1U) ? rx_u32[1] : 0U;
+        tmp_info.structure_3d = (vfmt == 2U) ? (uint8_t)((rx_u32[2] >> 4) & 0x0FU) : 0U;
+    } else {
+        tmp_info.video_format = 0U;
+        tmp_info.hdmi_vic     = 0U;
+        tmp_info.structure_3d = 0U;
+    }
 #if MS_IS_S_SERIES && MS_HAS_HDMI_TX
     {
         uint16_t vreg;
         __xdata uint8_t *vp = &rx_vsi_pkt[3];
         uint8_t vlen;
 
-        rx_r32(RX_PKT_VSI_ST0);
-        xcopy(rx_vsi_pkt, rx_u32, 3U);
         rx_r32(RX_PKT_VSI_ST1);
         vlen = rx_u32[0] & 0x1FU;
         for (vreg = RX_PKT_VSI0; vreg <= RX_PKT_VSI5; vreg += 4U) {
@@ -956,12 +964,6 @@ static void hdmi_rx_read_tmp_config(void) MS_SAMEBANK
         }
         if ((rx_vsi_pkt[0] | rx_vsi_pkt[1] | rx_vsi_pkt[2]) != 0U) {
             rx_vsi_len = (vlen >= 3U && vlen <= 27U) ? vlen : 27U;
-            rx_vsi_valid = 1U;
-        } else if (tmp_info.video_format != 0U) {
-            rx_vsi_pkt[0] = 0x03U;
-            rx_vsi_pkt[1] = 0x0CU;
-            rx_vsi_pkt[2] = 0x00U;
-            rx_vsi_len = 27U;
             rx_vsi_valid = 1U;
         } else {
             rx_vsi_valid = 0U;
@@ -1128,9 +1130,15 @@ static void rx_aud_non_pcm_poll(void) MS_SAMEBANK
 
 static void rx_set_av_mute(uint8_t mute) MS_SAMEBANK
 {
+    uint8_t prev = av_muted;
+
     av_muted = mute;
     if (mute != 0U)
         unmute_ticks = 0U;
+#if MS_HAS_HDMI_TX
+    if (mute != prev)
+        hdmi_tx_sync_avmute();
+#endif
     video_mute_set(mute);
     audio_mute_update();
 }
@@ -1318,6 +1326,7 @@ static void rx_commit_lock(void) MS_SAMEBANK
     if (avi_rcv == 0U) {
         rx_info.vic = 0U;
         xzero(&rx_info.clk_rpt, 8U);
+        rx_info.color_depth = hdmi_rx_read_color_depth(HDMI_RGB);
     }
 
     last_raw_bypass = raw_bypass_mode;
@@ -1508,11 +1517,10 @@ static void rx_step_locked(void) MS_SAMEBANK
     }
     rx_dc_tmp = hdmi_rx_read_color_depth(rx_info.color_space);
     if (rx_dc_tmp != rx_info.color_depth) {
-        rx_info.color_depth = rx_dc_tmp;
-        rx_apply_video_stage();
-#if MS_HAS_HDMI_TX
-        hdmi_tx_apply();
-#endif
+        rx_drop_lock();
+        phy_reinit_retries = 0U;
+        rx_enter_clk_settle(hdmi_rx_get_tmds_clk());
+        return;
     }
     if (aud_reconf == 0U) {
         rx_r32(RX_IRQ_AFIFO_STS);

@@ -49,16 +49,20 @@ void mjpeg_qtab_load(uint8_t row)
         mq_qv = (uint16_t)mjpeg_qtab_base[i]
               * (uint16_t)((i < 64U) ? mq_qs_y : mq_qs_c) + 50U;
 #endif
-        /* Exact /100 for mq_qv < 25600 without 16-bit __divuint (~15x faster on 8051). */
-        hi = (uint8_t)(mq_qv >> 8);
-        q = (uint8_t)((uint8_t)(hi << 1) + (uint8_t)(hi >> 1));
-        mq_qv -= (uint16_t)q * 100U;
-        while (mq_qv >= 100U) {
-            q++;
-            mq_qv -= 100U;
+        if (mq_qv >= 25550U) {
+            q = 255U;
+        } else {
+            /* Exact /100 for mq_qv < 25550 without 16-bit __divuint (~15x faster on 8051). */
+            hi = (uint8_t)(mq_qv >> 8);
+            q = (uint8_t)((uint8_t)(hi << 1) + (uint8_t)(hi >> 1));
+            mq_qv -= (uint16_t)q * 100U;
+            while (mq_qv >= 100U) {
+                q++;
+                mq_qv -= 100U;
+            }
+            if (q == 0U)
+                q = 1U;
         }
-        if (q == 0U)
-            q = 1U;
         XBYTE[REG_MJPEG_QTAB_DATA] = q;
     }
     mjpeg_qtab_row = row;

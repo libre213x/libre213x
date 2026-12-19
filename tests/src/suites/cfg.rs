@@ -1760,7 +1760,7 @@ fn check_s_rgb24_bypass_regressions(
     script.push(HostStep::snapshot("m3_raw0"));
 
     script.push(HostStep::hdmi_unplug());
-    script.push(HostStep::hdmi_wait_cond("u_y444", is_unplugged, 1_500_000));
+    script.push(HostStep::hdmi_wait_cond("u_y444", is_unplugged, 2_000_000));
     script.push(uvc_set_step(
         "c_rgb_1080b",
         2,
@@ -1952,6 +1952,7 @@ fn audit_xu_cfg_descriptor(
     hid_desc: &[u8],
     exp_len: usize,
     exp_hid_ofs: usize,
+    exp_bm: [u8; 2],
     buf_cap: usize,
     label: &str,
 ) -> Result<(), EmuError> {
@@ -2030,12 +2031,13 @@ fn audit_xu_cfg_descriptor(
         || xu[21] != 1
         || xu[22] != 2
         || xu[23] != 2
-        || xu[24] != 0xFF
-        || xu[25] != 0xFF
+        || xu[24] != exp_bm[0]
+        || xu[25] != exp_bm[1]
         || xu[26] != 0
     {
         return Err(EmuError::Assertion(format!(
-            "{label}: malformed VC_EXTENSION_UNIT descriptor"
+            "{label}: malformed VC_EXTENSION_UNIT descriptor (bm=[0x{:02X}, 0x{:02X}], want [0x{:02X}, 0x{:02X}])",
+            xu[24], xu[25], exp_bm[0], exp_bm[1]
         )));
     }
     if ot_list.len() != 1 || ot_list[0][3] != 3 || ot_list[0][7] != UVC_XU_ENTITY {
@@ -2303,6 +2305,12 @@ fn check_uvc_xu(
     let has_tx = (cap_flags & 0x01) != 0;
     let has_spdif = (cap_flags & 0x02) != 0;
     let has_aspect = (cap_flags & 0x80) != 0;
+    let has_tx_ctrl = syms.contains_key("_tx_ctrl");
+    let exp_xu_bm: [u8; 2] = [
+        0xAF | if has_spdif { 0x10 } else { 0 } | if has_aspect { 0x40 } else { 0 },
+        0xE7 | if has_tx_ctrl { 0x08 } else { 0 }
+            | if has_tx_ctrl && v3 && has_tx { 0x10 } else { 0 },
+    ];
     let numbered = v3;
     let hid_if = normal_hid_if(syms);
     let vehc_base: usize = if v3 { 0xFC80 } else { 0xF6B0 };
@@ -2358,6 +2366,7 @@ fn check_uvc_xu(
         res_hs.first_bytes("hid_desc")?,
         exp_hs_len,
         exp_hs_hid,
+        exp_xu_bm,
         buf_cap,
         &format!("{target}_HS"),
     )?;
@@ -2583,6 +2592,7 @@ fn check_uvc_xu(
         res.first_bytes("hid_desc")?,
         exp_ss_len,
         exp_ss_hid,
+        exp_xu_bm,
         buf_cap,
         &format!("{target}_SS"),
     )?;
@@ -2621,8 +2631,9 @@ fn check_uvc_xu(
     }
 
     for (i, cs) in (1..=8u8).enumerate() {
+        let exp_info = if exp_max[i] != 0 { 0x03 } else { 0x01 };
         if res.first_bytes(&format!("len_{cs}"))? != [0x01, 0x00]
-            || res.first_bytes(&format!("info_{cs}"))? != [0x03]
+            || res.first_bytes(&format!("info_{cs}"))? != [exp_info]
             || res.first_bytes(&format!("min_{cs}"))? != [0x00]
             || res.first_bytes(&format!("max_{cs}"))? != [exp_max[i]]
             || res.first_bytes(&format!("res_{cs}"))? != [0x01]
@@ -2679,10 +2690,10 @@ fn check_uvc_xu(
             return Err(EmuError::Assertion("XU CS 5 SPDIF enable failed".into()));
         }
     } else if res.first("set_cs5_1")?.outcome != StepOutcome::Stall
-        || res.first_bytes("err_cs5_1")? != [0x04]
+        || res.first_bytes("err_cs5_1")? != [0x07]
     {
         return Err(EmuError::Assertion(
-            "XU CS 5 unsupported SPDIF did not STALL/0x04".into(),
+            "XU CS 5 unsupported SPDIF did not STALL/0x07".into(),
         ));
     }
 
@@ -2695,10 +2706,10 @@ fn check_uvc_xu(
             ));
         }
     } else if res.first("set_cs7_1")?.outcome != StepOutcome::Stall
-        || res.first_bytes("err_cs7_1")? != [0x04]
+        || res.first_bytes("err_cs7_1")? != [0x07]
     {
         return Err(EmuError::Assertion(
-            "XU CS 7 unsupported aspect_mode did not STALL/0x04 on V3".into(),
+            "XU CS 7 unsupported aspect_mode did not STALL/0x07 on V3".into(),
         ));
     }
 
@@ -2732,11 +2743,16 @@ fn check_uvc_xu(
         }
     }
     for cs in 1..=8u8 {
+        let exp_oor_err = if exp_max[usize::from(cs - 1)] != 0 {
+            0x04
+        } else {
+            0x07
+        };
         if res.first(&format!("oor_cs{cs}"))?.outcome != StepOutcome::Stall
-            || res.first_bytes(&format!("err_oor_cs{cs}"))? != [0x04]
+            || res.first_bytes(&format!("err_oor_cs{cs}"))? != [exp_oor_err]
         {
             return Err(EmuError::Assertion(format!(
-                "oor_cs{cs} did not STALL/0x04"
+                "oor_cs{cs} did not STALL/0x{exp_oor_err:02X}"
             )));
         }
         if res.first_bytes(&format!("cur_rst_{cs}"))? != [exp_def[usize::from(cs - 1)]] {

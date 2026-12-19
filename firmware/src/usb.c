@@ -85,6 +85,22 @@ void usb_desc_unpack(void) MS_NONBANKED
             } while (--n != 0U);
         }
     }
+#if MS_ENABLE_UVC_XU
+#define UVC_XU_BM0_VAL  ((uint8_t)(0xAFU \
+    | (MS_SPDIF_CAPABLE ? 0x10U : 0U) \
+    | (MS_ASPECT_CAPABLE ? 0x40U : 0U)))
+#define UVC_XU_BM1_VAL  ((uint8_t)(0xE7U \
+    | (MS_TX_CTRL_CAPABLE ? 0x08U : 0U) \
+    | ((MS_TX_CTRL_CAPABLE && MS_TX_AUD_SRC_CAPABLE) ? 0x10U : 0U)))
+#if !(MS_SPDIF_CAPABLE && MS_ASPECT_CAPABLE)
+    cfg_desc_buf[CFG_DESC_XU_BM_OFS] = UVC_XU_BM0_VAL;
+    cfg_desc_buf[CFG_DESC_SS_LEN + CFG_DESC_XU_BM_OFS] = UVC_XU_BM0_VAL;
+#endif
+#if !(MS_TX_CTRL_CAPABLE && MS_TX_AUD_SRC_CAPABLE)
+    cfg_desc_buf[CFG_DESC_XU_BM_OFS + 1U] = UVC_XU_BM1_VAL;
+    cfg_desc_buf[CFG_DESC_SS_LEN + CFG_DESC_XU_BM_OFS + 1U] = UVC_XU_BM1_VAL;
+#endif
+#endif
 }
 
 #if !MS_BANKED
@@ -346,15 +362,31 @@ void usb_descriptors_init(void)
 }
 #endif /* !MS_BANKED */
 
+static void usb_ep0_stall(void) MS_NONBANKED
+{
+    dwc.ep0_stall = 1U;
+}
+
+static uint8_t usb_std_if_ok(uint8_t req_type) MS_NONBANKED
+{
+    if (setup.bmRequestType != req_type)
+        return 0U;
+    if (dwc.usb_state != USB_STATE_CONFIGURED)
+        return 0U;
+    if (setup.wIndex_hi != 0U)
+        return 0U;
+    if (setup.wIndex_lo >= usb_active_num_if())
+        return 0U;
+    return 1U;
+}
+
 static void handle_get_status(void) MS_NONBANKED
 {
     uint8_t st = 0U;
     uint8_t slot;
 
-    if (setup.wValue != 0U || setup.wLength == 0U) {
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.wValue != 0U || setup.wLength != 2U || dwc.usb_state == USB_STATE_DEFAULT)
+        goto stall;
 
     if (setup.bmRequestType == 0x80U && setup.wIndex == 0U) {
         if (dwc.speed == USB_SPEED_SUPER) {
@@ -363,20 +395,17 @@ static void handle_get_status(void) MS_NONBANKED
             if (dwc.lpm_u2 != 0U)
                 st |= 0x08U;
         }
-    } else if (setup.bmRequestType == 0x81U
-               && setup.wIndex_hi == 0U
-               && setup.wIndex_lo < usb_active_num_if()) {
+    } else if (usb_std_if_ok(0x81U) != 0U) {
         st = 0U;
     } else if (setup.bmRequestType == 0x82U && setup.wIndex_hi == 0U) {
         slot = usb_ep_to_slot(setup.wIndex_lo);
-        if (slot >= dwc.num_eps || !(dwc.eps[slot].flags & DWC3_EP_ENABLED)) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (slot >= dwc.num_eps || !(dwc.eps[slot].flags & DWC3_EP_ENABLED))
+            goto stall;
         if (dwc.eps[slot].flags & DWC3_EP_STALL)
             st = 0x01U;
     } else {
-        dwc.ep0_stall = 1U;
+    stall:
+        usb_ep0_stall();
         return;
     }
 
@@ -388,20 +417,15 @@ static void handle_get_status(void) MS_NONBANKED
 static void handle_feature(uint8_t set) MS_NONBANKED
 {
     uint8_t slot;
+    uint8_t spd = dwc.speed;
+    uint8_t ust = dwc.usb_state;
 
-    if (setup.wLength != 0U) {
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.wLength != 0U)
+        goto stall;
 
     if (setup.bmRequestType == 0x00U) {
-        if (setup.wValue == 1U) {
-            return;
-        } else if (setup.wValue == 48U || setup.wValue == 49U) {
-            if (dwc.usb_state != USB_STATE_CONFIGURED || dwc.speed != USB_SPEED_SUPER) {
-                dwc.ep0_stall = 1U;
-                return;
-            }
+        if ((setup.wValue == 48U || setup.wValue == 49U) && setup.wIndex == 0U
+            && ust == USB_STATE_CONFIGURED && spd == USB_SPEED_SUPER) {
             /* Track U1/U2 software bits without arming DCTL INITU1ENA/INITU2ENA. */
             if (setup.wValue == 48U)
                 dwc.lpm_u1 = set;
@@ -409,6 +433,7 @@ static void handle_feature(uint8_t set) MS_NONBANKED
                 dwc.lpm_u2 = set;
             return;
         } else if (setup.wValue == 2U && set != 0U
+                   && spd == USB_SPEED_HIGH
                    && setup.wIndex_lo == 0U
                    && setup.wIndex_hi >= 1U && setup.wIndex_hi <= 5U) {
             dwc.test_mode = 1U;
@@ -416,22 +441,23 @@ static void handle_feature(uint8_t set) MS_NONBANKED
             return;
         }
     } else if (setup.bmRequestType == 0x01U) {
-        if (setup.wValue == 0U && setup.wIndex_lo < usb_active_num_if())
+        if (setup.wValue == 0U && spd == USB_SPEED_SUPER
+            && ust == USB_STATE_CONFIGURED
+            && setup.wIndex_lo < usb_active_num_if()
+            && (setup.wIndex_hi & 0xFCU) == 0U)
             return;
     } else if (setup.bmRequestType == 0x02U && setup.wValue == 0U && setup.wIndex_hi == 0U) {
         slot = usb_ep_to_slot(setup.wIndex_lo);
         if (slot < 2U) {
             if (set != 0U)
-                dwc.ep0_stall = 1U;
+                goto stall;
             return;
         }
         if (slot < dwc.num_eps && (dwc.eps[slot].flags & DWC3_EP_ENABLED)
             && dwc.eps[slot].type != 1U) {
             if (set == 0U && slot == DWC3_EP_VIDEO_IN && !recovery_mode) {
-                if (usb_disconnecting() != 0U) {
-                    dwc.ep0_stall = 1U;
-                    return;
-                }
+                if (usb_disconnecting() != 0U)
+                    goto stall;
                 uvc_on_ep7_clear_halt();
             } else {
                 dwc3_ep_set_halt(slot, set);
@@ -440,7 +466,8 @@ static void handle_feature(uint8_t set) MS_NONBANKED
         }
     }
 
-    dwc.ep0_stall = 1U;
+stall:
+    usb_ep0_stall();
 }
 
 static void handle_set_address(void) MS_NONBANKED
@@ -448,8 +475,9 @@ static void handle_set_address(void) MS_NONBANKED
     uint32_t reg;
 
     if (setup.bmRequestType != 0x00U || setup.wValue >= 0x80U
-        || setup.wIndex != 0U || setup.wLength != 0U) {
-        dwc.ep0_stall = 1U;
+        || setup.wIndex != 0U || setup.wLength != 0U
+        || dwc.usb_state == USB_STATE_CONFIGURED) {
+        usb_ep0_stall();
         return;
     }
 
@@ -466,30 +494,31 @@ static void handle_get_descriptor(void) MS_NONBANKED
 {
     const __xdata uint8_t *xstr;
     uint16_t len;
+    uint8_t is_ss = (dwc.speed == USB_SPEED_SUPER) ? 1U : 0U;
 
     if (setup.bmRequestType == 0x80U) {
         if (setup.wValue_hi != USB_DT_STRING && setup.wValue_lo != 0U)
             goto stall;
         switch (setup.wValue_hi) {
         case USB_DT_DEVICE:
-            xstr = (dwc.speed == USB_SPEED_SUPER) ? dev_desc_ss : dev_desc_hs;
+            xstr = is_ss ? dev_desc_ss : dev_desc_hs;
             len = 18U;
             goto send_xdata;
 
         case USB_DT_OTHER_SPEED_CONFIG:
-            if (dwc.speed == USB_SPEED_SUPER)
+            if (is_ss != 0U)
                 goto stall;
             /* fallthrough */
         case USB_DT_CONFIG:
             if (recovery_mode) {
-                if (dwc.speed == USB_SPEED_SUPER) {
+                if (is_ss != 0U) {
                     xstr = CFG_DESC_RECOVERY_SS;
                     len = CFG_DESC_RECOVERY_SS_LEN;
                 } else {
                     xstr = CFG_DESC_RECOVERY_HS;
                     len = CFG_DESC_RECOVERY_HS_LEN;
                 }
-            } else if (dwc.speed == USB_SPEED_SUPER) {
+            } else if (is_ss != 0U) {
                 xstr = cfg_desc_buf;
                 len = CFG_DESC_SS_LEN;
             } else {
@@ -518,9 +547,9 @@ static void handle_get_descriptor(void) MS_NONBANKED
             } else if (setup.wValue_lo == 2U || setup.wValue_lo == 5U) {
                 xstr = str_product;
             } else if (setup.wValue_lo == 3U || setup.wValue_lo == 7U) {
-                xstr = (dwc.speed == USB_SPEED_SUPER) ? str_serial_ss : str_serial_hs;
+                xstr = is_ss ? str_serial_ss : str_serial_hs;
             } else if (setup.wValue_lo == 4U && !recovery_mode) {
-                xstr = (dwc.speed == USB_SPEED_SUPER) ? str_audio_ss : str_audio_hs;
+                xstr = is_ss ? str_audio_ss : str_audio_hs;
             } else {
                 goto stall;
             }
@@ -529,14 +558,14 @@ static void handle_get_descriptor(void) MS_NONBANKED
             return;
 
         case USB_DT_DEVICE_QUALIFIER:
-            if (dwc.speed == USB_SPEED_SUPER)
+            if (is_ss != 0U)
                 goto stall;
             xstr = recovery_mode ? DEV_QUAL_DESC_REC : DEV_QUAL_DESC;
             len = DEV_QUAL_DESC_LEN;
             goto send_xdata;
 
         case USB_DT_BOS:
-            if (dwc.speed != USB_SPEED_SUPER)
+            if (is_ss == 0U)
                 goto stall;
             xstr = BOS_DESC;
             len = BOS_DESC_LEN;
@@ -552,7 +581,9 @@ static void handle_get_descriptor(void) MS_NONBANKED
             || setup.wValue_lo != 0U)
             goto stall;
         if (setup.wValue_hi == HID_DT_HID) {
-            xstr = recovery_mode ? &CFG_DESC_RECOVERY_SS[18] : &cfg_desc_buf[CFG_DESC_SS_HID_OFS];
+            xstr = recovery_mode ? &CFG_DESC_RECOVERY_SS[18]
+                 : is_ss ? &cfg_desc_buf[CFG_DESC_SS_HID_OFS]
+                 : &cfg_desc_buf[CFG_DESC_SS_LEN + CFG_DESC_HS_HID_OFS];
             len = 9U;
             goto send_xdata;
         }
@@ -577,14 +608,14 @@ static void handle_get_descriptor(void) MS_NONBANKED
     }
 
 stall:
-    dwc.ep0_stall = 1U;
+    usb_ep0_stall();
 }
 
 static void handle_set_configuration(void) MS_NONBANKED
 {
     if (setup.bmRequestType != 0x00U || setup.wIndex != 0U || setup.wLength != 0U
         || dwc.usb_state == USB_STATE_DEFAULT || setup.wValue > 1U) {
-        dwc.ep0_stall = 1U;
+        usb_ep0_stall();
         return;
     }
 
@@ -601,7 +632,7 @@ static void handle_set_configuration(void) MS_NONBANKED
         dwc.usb_state = USB_STATE_ADDRESS;
     } else {
         if (usb_disconnecting() != 0U) {
-            dwc.ep0_stall = 1U;
+            usb_ep0_stall();
             return;
         }
         dwc3_dctl_clr((1UL << 9) | (1UL << 10) | (1UL << 11) | (1UL << 12));
@@ -657,19 +688,6 @@ static uint8_t usb_class_if_dispatch(uint8_t is_out) MS_NONBANKED
         return 1U;
     }
     return 0U;
-}
-
-static uint8_t usb_std_if_ok(uint8_t req_type) MS_NONBANKED
-{
-    if (setup.bmRequestType != req_type)
-        return 0U;
-    if (dwc.usb_state != USB_STATE_CONFIGURED)
-        return 0U;
-    if (setup.wIndex_hi != 0U)
-        return 0U;
-    if (setup.wIndex_lo >= usb_active_num_if())
-        return 0U;
-    return 1U;
 }
 
 void usb_setup_dispatch(void) MS_NONBANKED
@@ -736,11 +754,14 @@ void usb_setup_dispatch(void) MS_NONBANKED
             return;
         case USB_REQ_SET_SEL:
             if (setup.bmRequestType != 0x00U || setup.wValue != 0U
-                || setup.wIndex != 0U || setup.wLength != 6U)
+                || setup.wIndex != 0U || setup.wLength != 6U
+                || dwc.speed != USB_SPEED_SUPER
+                || dwc.usb_state == USB_STATE_DEFAULT)
                 goto stall;
             return;
         case USB_REQ_SET_ISOCH_DELAY:
-            if (setup.bmRequestType != 0x00U || setup.wIndex != 0U || setup.wLength != 0U)
+            if (setup.bmRequestType != 0x00U || setup.wIndex != 0U || setup.wLength != 0U
+                || dwc.speed != USB_SPEED_SUPER)
                 goto stall;
             return;
         default:
@@ -752,7 +773,7 @@ void usb_setup_dispatch(void) MS_NONBANKED
         return;
 
 stall:
-    dwc.ep0_stall = 1U;
+    usb_ep0_stall();
 }
 
 void usb_ep0_out_complete(void) MS_NONBANKED
@@ -765,5 +786,5 @@ void usb_ep0_out_complete(void) MS_NONBANKED
     if (usb_class_if_dispatch(1U) != 0U)
         return;
 
-    dwc.ep0_stall = 1U;
+    usb_ep0_stall();
 }

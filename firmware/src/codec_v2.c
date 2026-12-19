@@ -33,15 +33,18 @@ SBIT(P3_4, 0xB0, 4);
 #define OFS_UNMUTE              62U
 #define OFS_MIC_ON              75U
 #define OFS_MIC_OFF             86U
+#define OFS_DAC_MUTE            97U
+#define OFS_DAC_UNMUTE          100U
 
 volatile __xdata uint8_t codec_i2c_busy;
 __xdata uint8_t mic_plugged;
 __xdata uint8_t codec_inited;
 static __xdata uint8_t codec_cnt;
 static __xdata uint8_t codec_retry_left;
+static __xdata uint8_t codec_dac_muted;
 
 /* CJC8988/WM8988 (I2C 0x34) register sequences: (reg << 1) | b8, data[7:0], 0xFF end. */
-static const __code uint8_t codec_reg_tbl[97] = {
+static const __code uint8_t codec_reg_tbl[103] = {
     /* [0..2] software reset */
     0x1EU, 0x00U, TBL_END,
     /* [3..61] post-R15 bring-up with inputs and outputs muted until VMID settles */
@@ -97,6 +100,10 @@ static const __code uint8_t codec_reg_tbl[97] = {
     0x2DU, 0x00U,
     0x32U, CJC8988_PWR1_IDLE,
     TBL_END,
+    /* [97..99] R5 DAC mute (non-PCM IEC 61937 guard) */
+    0x0AU, 0x08U, TBL_END,
+    /* [100..102] R5 DAC unmute */
+    0x0AU, 0x00U, TBL_END,
 };
 
 static void i2c_half_delay(void) MS_SAMEBANK
@@ -264,6 +271,7 @@ void audio_codec_hw_init(void) MS_SAMEBANK
     mic_plugged = 0U;
     codec_inited = 0U;
     codec_retry_left = CODEC_RETRY_MAX;
+    codec_dac_muted = 0U;
 }
 
 void audio_codec_init(void)
@@ -279,6 +287,7 @@ void audio_codec_init(void)
         codec_inited = 1U;
         codec_retry_left = 0U;
         codec_cnt = 0U;
+        codec_dac_muted = 0U;
         delay_units(50U);
         (void)codec_apply_seq(OFS_UNMUTE);
 
@@ -303,6 +312,15 @@ void audio_codec_poll(void)
             }
         }
         return;
+    }
+
+    if (aud_non_pcm != codec_dac_muted) {
+        uint8_t saved_mux;
+
+        codec_dac_muted = aud_non_pcm;
+        saved_mux = codec_i2c_acquire();
+        (void)codec_apply_seq(codec_dac_muted ? OFS_DAC_MUTE : OFS_DAC_UNMUTE);
+        codec_i2c_release(saved_mux);
     }
 
     if (P2_1 != 0) {

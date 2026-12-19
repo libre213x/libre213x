@@ -325,8 +325,14 @@ uint8_t spi_erase_fw_region(void) MS_NONBANKED
     spi_set_addr24(SPI_SERIAL_ADDR_HI, SPI_SERIAL_ADDR_LO);
     spi_read_cur(SPI_SERIAL_SAVE_LEN, spi_serial_save);
     for (s = 0U; s < SPI_SERIAL_SAVE_LEN; s++) {
-        if (spi_serial_save[s] != 0xFFU)
+        uint8_t b = spi_serial_save[s];
+#if MS_IS_S_SERIES
+        if (b < '0' || b > '9')
             break;
+#else
+        if (b > 9U)
+            break;
+#endif
     }
 
     spi_set_addr24(0U, 0U);
@@ -336,7 +342,7 @@ uint8_t spi_erase_fw_region(void) MS_NONBANKED
         spi_addr_add(0x1000U);
     }
 
-    if (s < SPI_SERIAL_SAVE_LEN) {
+    if (s == SPI_SERIAL_SAVE_LEN) {
         spi_set_addr24(SPI_SERIAL_ADDR_HI, SPI_SERIAL_ADDR_LO);
         spi_write_cur(SPI_SERIAL_SAVE_LEN, spi_serial_save);
     }

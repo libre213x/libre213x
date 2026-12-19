@@ -13,7 +13,7 @@ use crate::cpu::C51;
 use crate::fixtures::{
     BaseEdidParams, CFG_DESC_M1_HS, CFG_DESC_M1_SS, CFG_DESC_RECOVERY_SS, HID_REPORT_ALT,
     HID_REPORT_VS, SS_DEFAULT_PROBE, build_base_edid_block0, build_dirty_hdmi20_edid_256,
-    build_dvi_edid_128, build_eddc_blockmap_384, cfg_desc_v2, code_has_uvc_xu, edid_fix_checksum,
+    build_dvi_edid_128, build_eddc_blockmap_384, cfg_desc_v2_bm, code_cap_flags, edid_fix_checksum,
     expected_qtab_row, gd, get_if_req, get_le32, hdmi_mode, hid_get, hid_set, load_edid_ref,
     make_default_synth_v2_flash, make_vs_probe, make_vs_probe_q, parse_tlv, r16, r16_be, r24,
     run_edid_decode_check, set_if_req, uac_get, uac_set, utf16_desc, uvc_get, uvc_set,
@@ -123,9 +123,11 @@ fn check1_2_descriptors_and_regression(
     ];
     let res_ss = run_profile(code, flash_bytes, script_ss, ProfileOptions::v2(4))?;
 
-    let has_xu = code_has_uvc_xu(code);
-    let exp_ss = cfg_desc_v2(&CFG_DESC_M1_SS, has_xu);
-    let exp_hs = cfg_desc_v2(&CFG_DESC_M1_HS, has_xu);
+    let caps = code_cap_flags(code).unwrap_or(0);
+    let has_xu = (caps & 0x08) != 0;
+    let xu_bm = [0xEF | if (caps & 0x02) != 0 { 0x10 } else { 0 }, 0xEF];
+    let exp_ss = cfg_desc_v2_bm(&CFG_DESC_M1_SS, has_xu, xu_bm);
+    let exp_hs = cfg_desc_v2_bm(&CFG_DESC_M1_HS, has_xu, xu_bm);
     let exp_ss_hid_ofs = exp_ss.len() - 22;
 
     let ss_cfg = expect_data(&res_ss, "cfg")?;

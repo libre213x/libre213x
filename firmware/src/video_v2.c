@@ -409,8 +409,11 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
             format_b |= IN_FMT_B_FULL_RGB;
         } else if (lim == 0U) {
             uint8_t q = info->avi_q_yq & 0x03U;
+            uint8_t vic = info->vic;
+            uint8_t hdmi_4k = (info->video_format == 1U
+                               && (uint8_t)(info->hdmi_vic - 1U) < 4U) ? 1U : 0U;
             if (q == 2U || info->hdmi_flag == 0U
-                || (q == 0U && (info->vic == 0U || info->vic == 1U)))
+                || (q == 0U && (vic == 1U || (vic == 0U && hdmi_4k == 0U))))
                 format_b |= IN_FMT_B_FULL_RGB;
         }
     }

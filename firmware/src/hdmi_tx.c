@@ -268,15 +268,16 @@ static void tx_apply_blank_for(uint8_t active) MS_SAMEBANK
     }
 
     reg = XBYTE[REG_TX_AVMUTE] & (uint8_t)~0x06U;
-    if (en != 0U || active == 0U)
+    if (en != 0U || active == 0U || av_muted != 0U)
         reg |= 0x02U;
     if ((tx_if_buf[7] & TX_AUD_F_MUTE) != 0U
         || (en != 0U && (tx_if_buf[0] & TX_BLANK_OPT_MUTE_AUD) != 0U)
-        || active == 0U)
+        || active == 0U || av_muted != 0U)
         reg |= 0x04U;
     XBYTE[REG_TX_AVMUTE] = reg;
 
-    if ((tx_if_buf[11] != 0U || (en != 0U && (tx_if_buf[0] & TX_BLANK_OPT_GCP_AVMUTE) != 0U))
+    if ((av_muted != 0U || tx_if_buf[11] != 0U
+         || (en != 0U && (tx_if_buf[0] & TX_BLANK_OPT_GCP_AVMUTE) != 0U))
         && (XBYTE[REG_TX_DVI_MODE] & 0x01U) == 0U)
         XBYTE[REG_TX_PKT_CTRL] |= 0x80U;
     else
@@ -475,6 +476,33 @@ static void fracpll_pulse_on(void) MS_SAMEBANK
 }
 #endif
 
+static void tx_apply_avmute(void) MS_SAMEBANK
+{
+#if MS_TX_CTRL_CAPABLE
+    /* Anti-leak: program blanking color/enable BEFORE releasing 0xFB07[2:1]. */
+    tx_apply_blank_for(1U);
+#else
+    if (av_muted != 0U) {
+        XBYTE[REG_TX_AVMUTE] |= 0x06U;
+        if ((XBYTE[REG_TX_DVI_MODE] & 0x01U) == 0U)
+            XBYTE[REG_TX_PKT_CTRL] |= 0x80U;
+    } else {
+        XBYTE[REG_TX_AVMUTE] &= (uint8_t)~0x06U;
+        XBYTE[REG_TX_PKT_CTRL] &= (uint8_t)~0x80U;
+    }
+#endif
+#if !MS_IS_S_SERIES
+    if ((XBYTE[REG_TX_AVMUTE] & 0x06U) == 0U)
+        fracpll_pulse_on();
+#endif
+}
+
+void hdmi_tx_sync_avmute(void)
+{
+    if (tx_active != 0U)
+        tx_apply_avmute();
+}
+
 void hdmi_tx_apply(void)
 {
     uint8_t tx_cs;
@@ -595,15 +623,7 @@ void hdmi_tx_apply(void)
         XBYTE[REG_TX_PKT_CFG]  &= (uint8_t)~0x01U;
     }
 
-#if MS_TX_CTRL_CAPABLE
-    /* Anti-leak: program blanking color/enable BEFORE releasing 0xFB07[2:1]. */
-    tx_apply_blank_for(1U);
-#else
-    XBYTE[REG_TX_AVMUTE] &= (uint8_t)~0x06U;
-#endif
-#if !MS_IS_S_SERIES
-    fracpll_pulse_on();
-#endif
+    tx_apply_avmute();
     tx_active = 1U;
 }
 

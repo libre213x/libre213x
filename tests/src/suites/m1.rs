@@ -291,9 +291,18 @@ fn suite1_host1(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> {
 fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult, EmuError> {
     let mut script = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_out(
+            "set_sel_def_stall",
+            [0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00],
+            vec![0u8; 6],
+        ),
         HostStep::control_in(
             "set_address",
             [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "get_st_if_addr_stall",
+            [0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00],
         ),
         HostStep::control_in("cfg9", gd(2, 0, 9, 0)),
         HostStep::control_in("cfg", gd(2, 0, 1024, 0)),
@@ -319,13 +328,38 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
             "get_status_ep84",
             [0x82, 0x00, 0x00, 0x00, 0x84, 0x00, 0x02, 0x00],
         ),
+        HostStep::control_in(
+            "get_st_len1_stall",
+            [0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00],
+        ),
+        HostStep::control_in(
+            "rem_wake_stall",
+            [0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "test_mode_ss_stall",
+            [0x00, 0x03, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "u1_widx_stall",
+            [0x00, 0x03, 0x30, 0x00, 0x01, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "func_susp_bad_opts_stall",
+            [0x01, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "set_addr_cfg_stall",
+            [0x00, 0x05, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
         HostStep::control_in("vs_probe_cur0", uvc_get(0x81, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_probe_min", uvc_get(0x82, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_probe_max", uvc_get(0x83, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_probe_def", uvc_get(0x87, 1, 0, 1, 26, 0)),
         HostStep::control_in("vs_probe_len", uvc_get(0x85, 1, 0, 1, 2, 0)),
         HostStep::control_in("vs_probe_info", uvc_get(0x86, 1, 0, 1, 1, 0)),
-        HostStep::control_in("vs_probe_res_stall", uvc_get(0x84, 1, 0, 1, 26, 0)),
+        HostStep::control_in("vs_probe_res", uvc_get(0x84, 1, 0, 1, 26, 0)),
+        HostStep::control_in("vs_commit_res_stall", uvc_get(0x84, 2, 0, 1, 26, 0)),
         HostStep::control_in("vs_err_after_res", uvc_get(0x81, 6, 0, 1, 1, 0)),
         HostStep::control_in("vs_err_cleared", uvc_get(0x81, 6, 0, 1, 1, 0)),
         HostStep::control_in("vs_commit_len", uvc_get(0x85, 2, 0, 1, 2, 0)),
@@ -586,6 +620,14 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         snap_before_probe.bm_hdr_b
     );
 
+    expect_stall(&res, "set_sel_def_stall")?;
+    expect_stall(&res, "get_st_if_addr_stall")?;
+    expect_stall(&res, "get_st_len1_stall")?;
+    expect_stall(&res, "rem_wake_stall")?;
+    expect_stall(&res, "test_mode_ss_stall")?;
+    expect_stall(&res, "u1_widx_stall")?;
+    expect_stall(&res, "func_susp_bad_opts_stall")?;
+    expect_stall(&res, "set_addr_cfg_stall")?;
     ensure!(
         expect_data(&res, "vs_probe_cur0")? == SS_DEFAULT_PROBE,
         "vs_probe_cur0 mismatch"
@@ -610,7 +652,11 @@ fn suite2_profile_a_ss(code: &[u8], flash_bytes: &[u8]) -> Result<ProfileResult,
         expect_data(&res, "vs_probe_info")? == [0x03],
         "vs_probe_info mismatch"
     );
-    expect_stall(&res, "vs_probe_res_stall")?;
+    ensure!(
+        expect_data(&res, "vs_probe_res")? == [0u8; 26],
+        "vs_probe_res mismatch"
+    );
+    expect_stall(&res, "vs_commit_res_stall")?;
     ensure!(
         expect_data(&res, "vs_err_after_res")? == [0x07],
         "vs_err_after_res mismatch"
@@ -1001,6 +1047,23 @@ fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> 
             "set_config",
             [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
         ),
+        HostStep::control_in(
+            "hid_desc_hs",
+            [0x81, 0x06, 0x00, 0x21, 0x04, 0x00, 0x09, 0x00],
+        ),
+        HostStep::control_out(
+            "set_sel_hs_stall",
+            [0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00],
+            vec![0u8; 6],
+        ),
+        HostStep::control_in(
+            "set_isoch_hs_stall",
+            [0x00, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
+        HostStep::control_in(
+            "func_susp_hs_stall",
+            [0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ),
         HostStep::control_in("vs_probe_def_hs", uvc_get(0x87, 1, 0, 1, 26, 0)),
         uvc_set_step(
             "vs_probe_1080p60_req",
@@ -1045,6 +1108,13 @@ fn suite3_profile_b_hs(code: &[u8], flash_bytes: &[u8]) -> Result<(), EmuError> 
         "other_spd mismatch"
     );
     expect_stall(&res, "bos_stall")?;
+    expect_stall(&res, "set_sel_hs_stall")?;
+    expect_stall(&res, "set_isoch_hs_stall")?;
+    expect_stall(&res, "func_susp_hs_stall")?;
+    ensure!(
+        expect_data(&res, "hid_desc_hs")? == &exp_other[exp_other.len() - 16..exp_other.len() - 7],
+        "HS HID_DT_HID mismatch"
+    );
     ensure!(
         expect_data(&res, "str3_hs")? == utf16_desc("87654321"),
         "HS reversed serial mismatch"

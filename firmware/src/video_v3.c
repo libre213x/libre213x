@@ -196,10 +196,13 @@ uint8_t s_in_csc_val(void) MS_SAMEBANK
         uint8_t lim = cfg_live.rgb_limit;
         if (lim == 2U) {
             csc = 0x09U;
-        } else if (lim == 0U) {
+        } else if (lim == 0U && cur_format != UVC_FMT_RGB24) {
             uint8_t q = rx_info.avi_q_yq & 0x03U;
+            uint8_t vic = rx_info.vic;
+            uint8_t hdmi_4k = (rx_info.video_format == 1U
+                               && (uint8_t)(rx_info.hdmi_vic - 1U) < 4U) ? 1U : 0U;
             if (q == 2U || rx_info.hdmi_flag == 0U
-                || (q == 0U && (rx_info.vic == 0U || rx_info.vic == 1U)))
+                || (q == 0U && (vic == 1U || (vic == 0U && hdmi_4k == 0U))))
                 csc = 0x09U;
         }
     }

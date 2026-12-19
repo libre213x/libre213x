@@ -23,6 +23,11 @@
 #define UVC_HDR_ACTIVE          0x00008C0CUL
 #define UVC_HDR_HALTED          0x00008C0CUL
 #define UVC_VIDEO_TRB_LEN       12UL
+#if MS_IS_S_SERIES
+#define UVC_CLOCK_HZ            150000000UL
+#else
+#define UVC_CLOCK_HZ            125333333UL
+#endif
 
 /* Precomputed dwMaxVideoFrameSize (zero mul in usb_isr). */
 static const __code uint32_t vs_frame_size_tbl[UVC_MAX_FRAMES] = {
@@ -464,31 +469,47 @@ done:
     vs_iv_tmp = vs_iv_tbl[idx];
 }
 
-static void vs_build_record_tmp(__xdata uint8_t *dst) MS_NONBANKED
+static void uvc_zero_reply(void) MS_NONBANKED
 {
     uint8_t i;
 
     for (i = 0U; i < UVC_PROBE_LEN; i++)
-        dst[i] = 0U;
-    dst[2] = vs_fmt_tmp;
-    dst[3] = vs_frm_tmp;
-    put_le32_x(&dst[4], vs_iv_tmp);
+        uvc_reply[i] = 0U;
+}
+
+static void uvc_put_le32_reply(uint8_t ofs, uint32_t v) MS_NONBANKED
+{
+    __xdata uint8_t *p = &uvc_reply[ofs];
+
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void vs_build_record_tmp(void) MS_NONBANKED
+{
+    uvc_zero_reply();
+    uvc_reply[2] = vs_fmt_tmp;
+    uvc_reply[3] = vs_frm_tmp;
+    uvc_put_le32_reply(4U, vs_iv_tmp);
+    uvc_put_le32_reply(10U, UVC_CLOCK_HZ);
     if (vs_fmt_tmp == UVC_FMT_MJPEG && vs_qual_tmp != 0U) {
         if (vs_qual_tmp > 10000U)
             vs_qual_tmp = 10000U;
-        put_le16_x(&dst[14], vs_qual_tmp);
+        put_le16_x(&uvc_reply[14], vs_qual_tmp);
     }
-    put_le32_x(&dst[18], vs_frame_bytes(vs_fmt_tmp, vs_frm_tmp));
-    put_le32_x(&dst[22], UVC_BULK_MAX_PAYLOAD);
+    uvc_put_le32_reply(18U, vs_frame_bytes(vs_fmt_tmp, vs_frm_tmp));
+    uvc_put_le32_reply(22U, UVC_BULK_MAX_PAYLOAD);
 }
 
-static void vs_build_default(uint8_t speed, __xdata uint8_t *dst) MS_NONBANKED
+static void vs_build_default(uint8_t speed) MS_NONBANKED
 {
     vs_fmt_tmp = UVC_FMT_YUY2;
     vs_frm_tmp = 1U;
     vs_iv_tmp = vs_iv_tbl[vs_default_idx(speed, UVC_FMT_YUY2, 1U)];
     vs_qual_tmp = 0U;
-    vs_build_record_tmp(dst);
+    vs_build_record_tmp();
 }
 
 static void vs_normalize(void) MS_NONBANKED
@@ -507,13 +528,14 @@ static void vs_normalize(void) MS_NONBANKED
         vs_frm_tmp = 1U;
 
     vs_snap_interval_tmp(dwc.speed, vs_fmt_tmp, vs_frm_tmp);
-    vs_build_record_tmp(uvc_reply);
+    vs_build_record_tmp();
 }
 
 static void vs_load_defaults(uint8_t speed) MS_NONBANKED
 {
-    vs_build_default(speed, vs_probe);
-    uvc_copy_probe(vs_commit, vs_probe);
+    vs_build_default(speed);
+    uvc_copy_probe(vs_probe, uvc_reply);
+    uvc_copy_probe(vs_commit, uvc_reply);
     cur_format = UVC_FMT_YUY2;
     cur_frame = 1U;
     stream_fps = vs_interval_to_fps(vs_commit[5], vs_commit[6]);
@@ -837,7 +859,7 @@ void uvc_vc_setup(void) MS_NONBANKED
         maxv = xu_max_tbl[xu_idx];
 
         if (req == UVC_SET_CUR) {
-            if (recovery_mode || (cs > UVC_XU_CFG_CONTROLS && maxv == 0U))
+            if (recovery_mode || maxv == 0U)
                 goto inv_req;
             if (cs == UVC_XU_CS_NVS_CMD) {
                 if (nvs_flash_ok == 0U)
@@ -863,7 +885,7 @@ void uvc_vc_setup(void) MS_NONBANKED
         }
 
         if (req == UVC_GET_INFO) {
-            val8 = (cs <= UVC_XU_CFG_CONTROLS || maxv != 0U) ? 0x03U : 0x01U;
+            val8 = (maxv != 0U) ? 0x03U : 0x01U;
             goto reply_u8;
         }
 
@@ -1177,16 +1199,23 @@ void uvc_vs_setup(void) MS_NONBANKED
 
     if (req == UVC_GET_MIN || req == UVC_GET_MAX) {
         uvc_copy_probe(uvc_reply, vs_probe);
-        put_le32_x(&uvc_reply[4],
-                   vs_iv_tbl[(req == UVC_GET_MIN) ? vs_min_idx(dwc.speed, fmt, frame)
-                                                  : vs_max_idx(dwc.speed, fmt, frame)]);
+        uvc_put_le32_reply(4U,
+                           vs_iv_tbl[(req == UVC_GET_MIN) ? vs_min_idx(dwc.speed, fmt, frame)
+                                                          : vs_max_idx(dwc.speed, fmt, frame)]);
         put_le16_x(&uvc_reply[14],
                    (fmt == UVC_FMT_MJPEG && req == UVC_GET_MAX) ? 10000U : 0U);
         goto reply_probe;
     }
 
+    if (req == UVC_GET_RES && cs == UVC_VS_PROBE_CONTROL) {
+        uvc_zero_reply();
+        if (fmt == UVC_FMT_MJPEG)
+            uvc_reply[14] = 1U;
+        goto reply_probe;
+    }
+
     if (req == UVC_GET_DEF) {
-        vs_build_default(dwc.speed, uvc_reply);
+        vs_build_default(dwc.speed);
     reply_probe:
         vs_error = UVC_ERR_NO_ERROR;
         uvc_send_reply(UVC_PROBE_LEN);

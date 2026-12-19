@@ -87,7 +87,7 @@ fn cmd_pkt(v3_or_rec: bool, payload8: [u8; 8]) -> Vec<u8> {
 }
 
 const V2_SERIAL_OFFSET: usize = 0x00_FC40;
-const V2_SERIAL_BYTES: [u8; 8] = *b"20260401";
+const V2_SERIAL_BYTES: [u8; 8] = [2, 0, 2, 6, 0, 4, 0, 1];
 const V2_NVS_OFFSET: usize = 0x01_0000;
 const V3_SERIAL_OFFSET: usize = 0x01_8040;
 const V3_SERIAL_BYTES: [u8; 16] = *b"2026040199887766";

@@ -317,12 +317,16 @@ def _build_config_desc(
         xu = spec["uvc_xu"]
         guid_bytes = xu["guid_ascii"].encode("ascii")
         assert len(guid_bytes) == 16
-        bm = bytes(xu["bm_controls"])
+        bm = bytearray(xu["bm_controls"])
+        if cfg_key.startswith("m5_"):
+            bm[0] &= ~0x40
+        xu_bm_ofs = 9 + len(body) + 13 + len(vc_units) + 24
+        assert xu_bm_ofs == 92, f"unexpected VC_XU bmControls offset {xu_bm_ofs}"
         xu_desc = (
             bytes((25 + len(bm), 0x24, 0x06, xu["unit_id"]))
             + guid_bytes
             + bytes((xu["num_controls"], 0x01, xu["source_id"], len(bm)))
-            + bm
+            + bytes(bm)
             + bytes((0x00,))
         )
         vc_units += xu_desc
@@ -358,7 +362,7 @@ def _build_config_desc(
             )
             frame_sub = 0x05
         else:
-            vs_formats += bytes((0x0B, 0x24, 0x06, fdef["format_index"], len(frames), 0x01, 0x01, 0x00, 0x00, 0x00, 0x00))
+            vs_formats += bytes((0x0B, 0x24, 0x06, fdef["format_index"], len(frames), 0x00, 0x01, 0x00, 0x00, 0x00, 0x00))
             frame_sub = 0x07
 
         for fidx, fr in enumerate(frames, start=1):
@@ -429,7 +433,7 @@ def _build_config_desc(
         iad_if_cnt = 2
 
     ac_total_len = ac_hdr_len + len(ac_units)
-    body += bytes((0x08, 0x0B, 0x02, iad_if_cnt, 0x01, 0x02, 0x00, 0x04))
+    body += bytes((0x08, 0x0B, 0x02, iad_if_cnt, 0x01, 0x01, 0x00, 0x04))
     body += bytes((0x09, 0x04, 0x02, 0x00, 0x00, 0x01, 0x01, 0x00, 0x04))
     body += bytes((ac_hdr_len, 0x24, 0x01, 0x00, 0x01)) + _u16le(ac_total_len) + ac_hdr_ifaces
     body += ac_units
@@ -608,6 +612,7 @@ def gen_usb_desc(data_path: Path, out_desc: Path, out_uvc: Path) -> None:
         "",
         f"#define CFG_DESC_RECOVERY_SS_LEN    {len(cfg_recovery_ss)}U",
         f"#define CFG_DESC_RECOVERY_HS_LEN    {len(cfg_recovery_hs)}U",
+        "#define CFG_DESC_XU_BM_OFS          92U",
         f"#define HID_REPORT_ALT_LEN          {len(hid_alt)}U",
         f"#define HID_REPORT_VS_LEN           {len(hid_vs)}U",
         f"#define BOS_DESC_LEN                {len(bos_desc)}U",
