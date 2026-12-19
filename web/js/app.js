@@ -24,6 +24,8 @@ import {
   triggerDownload,
 } from './ui_common.js';
 
+export { handleFileChange, state };
+
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -105,10 +107,10 @@ function updateUI() {
   }
 
   let compat = { ok: false, error: null };
-  if (!state.imageBytes) {
-    imgStatus.textContent = '';
-  } else if (state.imageError) {
+  if (state.imageError) {
     imgStatus.textContent = `checksum/image FAIL: ${state.imageError}`;
+  } else if (!state.imageBytes) {
+    imgStatus.textContent = '';
   } else {
     const img = state.imageInfo;
     const chip = img.mscf ? img.mscf.targetName : img.family.toUpperCase();
@@ -313,7 +315,7 @@ async function handleFileChange(file) {
   const relStatus = $('release-status');
   if (relSelect) relSelect.value = '';
   if (relStatus && state.manifest) relStatus.textContent = `${state.manifest.tag} (local file override)`;
-  state.imageBytes = new Uint8Array(await file.arrayBuffer());
+  state.imageBytes = null;
   state.imageName = file.name;
   state.imageInfo = null;
   state.imageError = null;
@@ -321,14 +323,15 @@ async function handleFileChange(file) {
   state.pendingFlashAfterRecovery = false;
 
   try {
+    state.imageBytes = new Uint8Array(await file.arrayBuffer());
     state.imageInfo = await validateFlashImage(state.imageBytes);
     const chip = state.imageInfo.mscf ? state.imageInfo.mscf.targetName : state.imageInfo.family.toUpperCase();
     logLine(
       `Loaded ${file.name}: ${chip}, ${state.imageInfo.size} B (${state.imageInfo.containerKind}), checksum OK, SHA-256=${state.imageInfo.sha256}`
     );
   } catch (err) {
-    state.imageError = err.message;
-    logLine(`Image check failed (${file.name}): ${err.message}`);
+    state.imageError = err.message || String(err);
+    logLine(`Image check failed (${file.name}): ${state.imageError}`);
   }
   updateUI();
 }

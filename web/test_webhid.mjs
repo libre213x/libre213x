@@ -86,6 +86,7 @@ import {
   TARGET_MS2130S,
   TARGET_MS2131,
   TARGET_MS2131S,
+  TX_CAP_PATTERNS,
   TX_CAP_PAT_BLACK_HW,
   TX_CAP_PAT_DEF_HW,
   TestgenMode,
@@ -145,11 +146,17 @@ import {
 
 import {
   handleConnect as configHandleConnect,
+  handleEdidFile as configHandleEdidFile,
   handlePresetApply as configHandlePresetApply,
   handleTxBlank as configHandleTxBlank,
   state as configState,
   updatePresetPreview as configUpdatePresetPreview,
 } from './js/config_app.js';
+
+import {
+  handleFileChange as flashHandleFileChange,
+  state as flashState,
+} from './js/app.js';
 
 import {
   handleEdidFile as patchHandleEdidFile,
@@ -3436,4 +3443,65 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
       configState.device = null;
     }
   );
+});
+
+test('proto & config.html: TX_CAP_PATTERNS default label parity (0x04 Default vs 0x11)', () => {
+  const pat04 = TX_CAP_PATTERNS.find((p) => p.value === 0x04);
+  const pat11 = TX_CAP_PATTERNS.find((p) => p.value === 0x11);
+  assert.equal(pat04?.label, 'Solid White (0x04 - Default)');
+  assert.equal(pat11?.label, 'Solid Black (0x11)');
+
+  const configHtml = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), 'config.html'), 'utf8');
+  const selMatch = configHtml.match(/<select id="tx-cap-pattern">([\s\S]*?)<\/select>/);
+  assert.ok(selMatch, 'config.html missing #tx-cap-pattern select');
+  const htmlOpts = [];
+  for (const m of selMatch[1].matchAll(/<option value="(\d+)"[^>]*>([^<]+)<\/option>/g)) {
+    htmlOpts.push({ value: Number(m[1]), label: m[2] });
+  }
+  assert.equal(htmlOpts.length, TX_CAP_PATTERNS.length);
+  for (const opt of htmlOpts) {
+    const protoEntry = TX_CAP_PATTERNS.find((p) => p.value === opt.value);
+    assert.ok(protoEntry, `TX_CAP_PATTERNS missing value ${opt.value}`);
+    assert.equal(protoEntry.label, opt.label);
+  }
+});
+
+test('app & config_app: handleFileChange and handleEdidFile catch file read and validation errors', async () => {
+  await withMockDom({}, async ({ getEl, setNavigator }) => {
+    setNavigator({ hid: { requestDevice: async () => [] } });
+    flashState.device = null;
+    flashState.imageBytes = null;
+    flashState.imageError = null;
+
+    await flashHandleFileChange({
+      name: 'unreadable.bin',
+      arrayBuffer: async () => {
+        throw new Error('disk read failure');
+      },
+    });
+    assert.equal(flashState.imageBytes, null);
+    assert.equal(flashState.imageError, 'disk read failure');
+    assert.match(getEl('image-status').textContent, /disk read failure/);
+    assert.match(getEl('log').textContent, /Image check failed \(unreadable\.bin\): disk read failure/);
+  });
+
+  await withMockDom({}, async ({ getEl }) => {
+    configState.uploadedEdidBytes = new Uint8Array(128);
+
+    await configHandleEdidFile({
+      name: 'bad-read.edid',
+      arrayBuffer: async () => {
+        throw new Error('permission denied');
+      },
+    });
+    assert.equal(configState.uploadedEdidBytes, null);
+    assert.match(getEl('log').textContent, /EDID file error \(bad-read\.edid\): permission denied/);
+
+    await configHandleEdidFile({
+      name: 'corrupt.edid',
+      arrayBuffer: async () => new Uint8Array(16).buffer,
+    });
+    assert.equal(configState.uploadedEdidBytes, null);
+    assert.match(getEl('log').textContent, /EDID file error \(corrupt\.edid\):/);
+  });
 });

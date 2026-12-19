@@ -33,7 +33,7 @@ jobs:
       - name: Stage static site
         run: |
           mkdir -p _site _site/releases
-          cp web/CNAME web/index.html web/flash.html web/config.html web/patch.html _site/
+          cp web/CNAME web/index.html web/flash.html web/config.html web/patch.html web/test-pattern.html _site/
           cp -r web/js _site/js
 
       - name: Compute release cache key

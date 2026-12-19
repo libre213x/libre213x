@@ -193,12 +193,12 @@ export const TX_VSIF_MODES = Object.freeze(['auto', 'passthrough', 'strip']);
 export const TX_AUD_SRCS = Object.freeze(['hdmi', 'mic', 'line', 'i2s2']);
 
 export const TX_CAP_PATTERNS = Object.freeze([
-  { value: 0x11, name: 'black', label: 'Solid Black (0x11 - Default)' },
+  { value: 0x11, name: 'black', label: 'Solid Black (0x11)' },
   { value: 0x08, name: 'colorbar', label: 'Color Bars 8-Color (0x08)' },
   { value: 0x01, name: 'blue', label: 'Solid Blue (0x01)' },
   { value: 0x02, name: 'green', label: 'Solid Green (0x02)' },
   { value: 0x03, name: 'red', label: 'Solid Red (0x03)' },
-  { value: 0x04, name: 'white', label: 'Solid White (0x04)' },
+  { value: 0x04, name: 'white', label: 'Solid White (0x04 - Default)' },
   { value: 0x05, name: 'grid', label: 'Grid (0x05)' },
   { value: 0x06, name: 'hgrad', label: 'H-Gradient (0x06)' },
   { value: 0x07, name: 'vgrad', label: 'V-Gradient (0x07)' },

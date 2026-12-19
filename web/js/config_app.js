@@ -45,6 +45,7 @@ import {
 export {
   decodeImageFileToOsd4bpp,
   handleConnect,
+  handleEdidFile,
   handlePresetApply,
   handleTxBlank,
   state,
@@ -992,6 +993,26 @@ function safeBind(id, ev, fn) {
   });
 }
 
+async function handleEdidFile(file) {
+  if (!file) {
+    state.uploadedEdidBytes = null;
+    rebuildStagedEdid();
+    return;
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const { summary } = prepareRuntimeEdid(bytes);
+    state.uploadedEdidBytes = bytes;
+    if ($('edid-source')) $('edid-source').value = 'active';
+    if ($('edid-name')) $('edid-name').value = summary.monitorName || '';
+    logLine(`Staged EDID file: ${file.name} (${bytes.length} B, ${formatEdidSummary(summary)})`);
+  } catch (err) {
+    state.uploadedEdidBytes = null;
+    logLine(`EDID file error (${file.name}): ${err.message || err}`);
+  }
+  rebuildStagedEdid();
+}
+
 function init() {
   if (isWebHidSupported()) {
     navigator.hid.addEventListener('disconnect', (ev) => {
@@ -1015,9 +1036,11 @@ function init() {
         state.autoTimer = setInterval(() => {
           if (!state.busy && !state.refreshing && state.device && state.device.info.openCfg) {
             state.refreshing = true;
-            refreshTelemetry(true).finally(() => {
-              state.refreshing = false;
-            });
+            refreshTelemetry(true)
+              .finally(() => {
+                state.refreshing = false;
+              })
+              .catch(() => {});
           }
         }, 1000);
       }
@@ -1093,18 +1116,7 @@ function init() {
   }
   safeBind('edid-file', 'change', async (ev) => {
     const file = ev.target.files && ev.target.files[0];
-    if (!file) {
-      state.uploadedEdidBytes = null;
-      rebuildStagedEdid();
-      return;
-    }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const { summary } = prepareRuntimeEdid(bytes);
-    state.uploadedEdidBytes = bytes;
-    if ($('edid-source')) $('edid-source').value = 'active';
-    if ($('edid-name')) $('edid-name').value = summary.monitorName || '';
-    logLine(`Staged EDID file: ${file.name} (${bytes.length} B, ${formatEdidSummary(summary)})`);
-    rebuildStagedEdid();
+    await handleEdidFile(file || null);
   });
   safeBind('btn-edid-upload', 'click', handleEdidUpload);
   safeBind('btn-edid-restore', 'click', handleEdidRestore);
