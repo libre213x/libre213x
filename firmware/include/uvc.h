@@ -156,6 +156,10 @@ extern __xdata uint8_t pu_sharpness_def;
 extern __xdata uint8_t pu_aspect_def;
 #endif
 
+/* Main-loop non-ISR stream-desire predicate (keeps uvc_want_stream() usb_isr-exclusive). */
+#define UVC_WANT_STREAM() \
+    ((nosig_mode == MS_NOSIG_COLORBAR || signal_present != 0U) ? 1U : 0U)
+
 void uvc_init(void) MS_NONBANKED;
 void uvc_on_connect(void) MS_NONBANKED;
 void uvc_on_reset(void) MS_NONBANKED;

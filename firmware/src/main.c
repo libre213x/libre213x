@@ -184,19 +184,24 @@ static void usb_reenumerate(void) MS_NONBANKED
     hid_reset_xfer();
     cfg_init();
     EA = 1;
-    if (!recovery_mode) {
-        uint8_t prev_sig = signal_present;
+    {
+        uint8_t prev_sig = 0U;
 
-        spi_ensure_ready();
-        nvs_boot_load();
-        uvc_init();
-        signal_present = prev_sig;
+        if (!recovery_mode) {
+            prev_sig = signal_present;
+            spi_ensure_ready();
+            nvs_boot_load();
+        }
+        usb_descriptors_init();
+        EA = 0;
+        if (!recovery_mode) {
+            uvc_init();
+            signal_present = prev_sig;
+        }
+        (void)dwc3_init();
+        usb_idle_elapsed = 0U;
+        EA = 1;
     }
-    usb_descriptors_init();
-    EA = 0;
-    (void)dwc3_init();
-    usb_idle_elapsed = 0U;
-    EA = 1;
 }
 #endif /* !MS_BANKED */
 

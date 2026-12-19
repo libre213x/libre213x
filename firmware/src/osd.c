@@ -780,7 +780,7 @@ void osd_draw_frame_now(void)
     if ((XBYTE[REG_SYS_F003] & 0x40U) == 0U)
         return;
     while (osd_logo_active != 0U && osd_row_idx != OSD_ROW_DONE) {
-        if (stream_live == 0U || uvc_want_stream() == 0U
+        if (stream_live == 0U || UVC_WANT_STREAM() == 0U
             || vs_dirty != 0U || reenum_pending || recovery_mode
             || signal_present != 0U || (XBYTE[REG_SRC_DETECT] & 0x01U) != 0U
             || nosig_mode != MS_NOSIG_COLORBAR) {

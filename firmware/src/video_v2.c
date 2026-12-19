@@ -79,17 +79,25 @@ static __xdata uint16_t gl_p;
 static __xdata uint16_t gl_to_lines_q8;
 static __xdata uint16_t gl_out_rd;
 
+static const __code struct reg8_op fracpll_off_seq[] = {
+    REG8_SET(REG_FRACPLL_CTL, 0x07U),
+    REG8_CLR(REG_CLK_GATE, 0x01U),
+    REG8_CLR(REG_FRACPLL_CTL1, 0x02U),
+};
+
+static const __code struct reg8_op fracpll_on_tail_seq[] = {
+    REG8_SET(REG_CLK_GATE, 0x01U),
+    REG8_SET(REG_FRACPLL_CTL1, 0x02U),
+};
+
 static void fracpll_enable(uint8_t on) MS_SAMEBANK
 {
     if (on != 0U) {
         XBYTE[REG_FRACPLL_CTL] &= (uint8_t)~0x07U;
         delay_units(10U);
-        XBYTE[REG_CLK_GATE] |= 0x01U;
-        XBYTE[REG_FRACPLL_CTL1] |= 0x02U;
+        reg_apply_seq(fracpll_on_tail_seq, REG_SEQ_LEN(fracpll_on_tail_seq));
     } else {
-        XBYTE[REG_FRACPLL_CTL] |= 0x07U;
-        XBYTE[REG_CLK_GATE] &= (uint8_t)~0x01U;
-        XBYTE[REG_FRACPLL_CTL1] &= (uint8_t)~0x02U;
+        reg_apply_seq(fracpll_off_seq, REG_SEQ_LEN(fracpll_off_seq));
     }
 }
 
@@ -271,7 +279,7 @@ void video_mute_set(uint8_t on)
 #if MS_TX_CTRL_CAPABLE
     if (tx_ctrl.cap_blank_en != 0U) {
         XBYTE[REG_TST_PAT_SEL] = (XBYTE[REG_TST_PAT_SEL] & (uint8_t)~0x1FU)
-                               | tx_cap_pat_xlat(tx_ctrl.cap_pattern);
+                               | video_cap_pat_hw();
         XBYTE[REG_VIDEO_MUTE] |= 0x01U;
         return;
     }
@@ -604,13 +612,14 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     st = (uint8_t)((XBYTE[REG_VIDEO_MUTE] << 7) | (XBYTE[REG_TST_PAT_SEL] & 0x1FU));
     gl_flags = 0U;
 #if MS_TX_CTRL_CAPABLE
-    XBYTE[REG_TST_PAT_SEL] = (XBYTE[REG_TST_PAT_SEL] & (uint8_t)~0x1FU)
-                           | ((tx_ctrl.cap_blank_en != 0U)
-                              ? tx_cap_pat_xlat(tx_ctrl.cap_pattern) : 0U);
-#else
-    XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+    if (tx_ctrl.cap_blank_en != 0U) {
+        video_mute_set(1U);
+    } else
 #endif
-    XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
+    {
+        XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+        XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
+    }
 
     hi_res = video_is_hi_res();
     pixel_pll_prog_wait();
@@ -959,7 +968,6 @@ void video_housekeeping_poll(void)
     uint16_t lim;
     uint16_t i;
     uint8_t fps;
-    uint8_t stalled;
     uint8_t gl_active;
 
     gl_active = video_genlock_poll();
@@ -975,14 +983,11 @@ void video_housekeeping_poll(void)
     if (fc <= lim)
         return;
     if ((XBYTE[REG_OTG_STROBE] & 0x01U) != 0U) {
-        stalled = 1U;
-        for (i = 0U; i < STALL_POLLS; i++) {
-            if (XBYTE[REG_CAP_ACT_F041] != 0U) {
-                stalled = 0U;
+        for (i = STALL_POLLS; i != 0U; i--) {
+            if (XBYTE[REG_CAP_ACT_F041] != 0U)
                 break;
-            }
         }
-        if (stalled != 0U) {
+        if (i == 0U) {
             gl_flags = 0U;
             video_capture_pause_hw();
             video_capture_resume();

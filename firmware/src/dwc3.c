@@ -998,6 +998,8 @@ void dwc3_poll_events(void) MS_NONBANKED
     dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
     if ((pending & 3U) != 0U)
         return;
+    if (pending > DMA_EVENT_BUF_LEN)
+        pending = DMA_EVENT_BUF_LEN;
 
     while (pending >= 4U) {
         evt = dma_read32((uint16_t)(DMA_EVENT_BUF + (uint16_t)dwc.evt_ofs));

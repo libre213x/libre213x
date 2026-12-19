@@ -348,6 +348,18 @@ static void ef_handle_ext(uint8_t p, uint8_t len) MS_SAMEBANK
     }
 }
 
+static uint16_t ef_clamp_dtd_clk(__xdata uint8_t *d) MS_SAMEBANK
+{
+    uint16_t clk = get_le16_x(d);
+
+    if (clk > 34000U) {
+        uint16_t half = clk >> 1;
+        d[0] = (uint8_t)half;
+        d[1] = (uint8_t)(half >> 8);
+    }
+    return clk;
+}
+
 static void ef_filter_block0(void) MS_SAMEBANK
 {
     uint8_t ofs;
@@ -355,12 +367,8 @@ static void ef_filter_block0(void) MS_SAMEBANK
 
     for (ofs = 54U; ofs <= 108U; ofs = (uint8_t)(ofs + 18U)) {
         __xdata uint8_t *d = &edid_blk0[ofs];
-        clk = get_le16_x(d);
-        if (clk > 34000U) {
-            clk >>= 1;
-            d[0] = (uint8_t)(clk & 0xFFU);
-            d[1] = (uint8_t)(clk >> 8);
-        } else if (clk == 0U && d[3] == 0xFDU) {
+        clk = ef_clamp_dtd_clk(d);
+        if (clk == 0U && d[3] == 0xFDU) {
             if (d[9] > 0x22U && d[9] != 0xFFU)
                 d[9] = 0x22U;
         }
@@ -417,11 +425,7 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
             break;
         dst = &edid_cta_tmp[ef_out_pos];
         xcopy(dst, &edid_blk1[p], 18U);
-        if (clk > 34000U) {
-            clk >>= 1;
-            dst[0] = (uint8_t)(clk & 0xFFU);
-            dst[1] = (uint8_t)(clk >> 8);
-        }
+        (void)ef_clamp_dtd_clk(dst);
         /* Widen narrow CTA DTD horizontal blanking (< 110 px) to 110 px for RX timing lock. */
         hblank = (uint16_t)dst[3] | ((uint16_t)(dst[4] & 0x0FU) << 8);
         if (hblank < 110U) {
@@ -510,12 +514,11 @@ static uint8_t edid_filter_256(uint8_t has_cta) MS_SAMEBANK
             if (dup == 0U && n_vics < 4U)
                 edid_cta_tmp[5U + n_vics++] = vic;
         }
+        edid_cta_tmp[3] = (n_vics != 0U) ? 0xC1U : 0xC0U;
         if (n_vics != 0U) {
-            edid_cta_tmp[3] = 0xC1U;
             edid_cta_tmp[4] = (uint8_t)(0x40U | n_vics);
             ef_out_pos = (uint8_t)(5U + n_vics);
         } else {
-            edid_cta_tmp[3] = 0xC0U;
             ef_out_pos = 4U;
         }
         ef_flags = 0U;
@@ -720,9 +723,7 @@ void edid_task(void)
         break;
 
     case EDID_ST_READ_SINK:
-        ok = edid_read_and_filter_once();
-        if (ok == 0U)
-            ok = edid_read_and_filter_once();
+        ok = (edid_read_and_filter_once() != 0U || edid_read_and_filter_once() != 0U) ? 1U : 0U;
         if (ok != 0U) {
             hdmi_rx_hpd_set(0U);
             edid_write_ram_256();

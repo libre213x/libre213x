@@ -541,8 +541,10 @@ void hdmi_tx_apply(void)
     XBYTE[REG_SERM_MODE] &= (uint8_t)~0x08U;
 
     {
+        static const __code uint8_t tx_band_regs[3] = { 0x06U, 0x10U, 0x15U };
         const __code struct tx_serm_op *op = tx_phy_fixed_ops;
         const __code struct tx_phy_band *bp = tx_phy_bands;
+        const __code uint16_t *vals;
 
         for (band = 0U; band < 4U; band++, op++)
             serm_write16(op->reg, op->val);
@@ -552,9 +554,9 @@ void hdmi_tx_apply(void)
             if (clk <= bp->max_clk)
                 break;
         }
-        serm_write16(0x06U, bp->r06);
-        serm_write16(0x10U, bp->r10);
-        serm_write16(0x15U, bp->r15);
+        vals = &bp->r06;
+        for (band = 0U; band < 3U; band++)
+            serm_write16(tx_band_regs[band], vals[band]);
     }
 
     serm_mode_set(SERM_MODE_RUN0);

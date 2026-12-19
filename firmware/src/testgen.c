@@ -177,10 +177,10 @@ static __xdata uint8_t  tg_osd_row[OSD_LIVE_ROW_BYTES + 4U];
 static __xdata uint8_t  tg_str[16];
 
 /* Rect / fill / pattern XRAM registers (0 DSEG slocs). */
-static volatile __xdata uint32_t tg_wa;
-static volatile __xdata uint32_t tg_wc;
-static volatile __xdata uint32_t tg_ya;
-static volatile __xdata uint32_t tg_uva;
+static __xdata uint32_t tg_wa;
+static __xdata uint32_t tg_wc;
+static __xdata uint32_t tg_ya;
+static __xdata uint32_t tg_uva;
 static __xdata uint16_t tg_rx0;
 static __xdata uint16_t tg_ry0;
 static __xdata uint16_t tg_rw;
@@ -228,6 +228,13 @@ static void tg_set_addr_wa(void) MS_SAMEBANK
     tg_sd[7] = (uint8_t)(0x80U | ((uint8_t)(page >> 8) & 0x7FU));
 }
 
+static void tg_burst_wa(uint8_t n) MS_SAMEBANK
+{
+    tg_set_addr_wa();
+    tg_sd[8] = n;
+    tg_sdram_write_burst_asm();
+}
+
 /* Fill tg_wc words starting at tg_wa with tg_sd[0..3] via pure ASM. */
 static void tg_fill_words(void) MS_SAMEBANK
 {
@@ -239,9 +246,7 @@ static void tg_fill_words(void) MS_SAMEBANK
         n = (prem > TG_BURST_MAX_WORDS) ? TG_BURST_MAX_WORDS : (uint8_t)prem;
         if (tg_wc < (uint32_t)n)
             n = (uint8_t)tg_wc;
-        tg_set_addr_wa();
-        tg_sd[8] = n;
-        tg_sdram_write_burst_asm();
+        tg_burst_wa(n);
         tg_wa += (uint32_t)n;
         tg_wc -= (uint32_t)n;
     }
@@ -366,10 +371,10 @@ static void tg_draw_smpte_band(void) MS_SAMEBANK
     tg_b1 = (tg_b5 == 2U) ? 8U : 7U;
     tg_b2 = (tg_b5 == 2U) ? 42U : 7U;
 
+    tg_t3 = 0U;
     for (tg_b0 = 0U; tg_b0 < tg_b1; tg_b0++) {
-        tg_b3 = (tg_b5 == 2U) ? tg_smpte_bot_num[tg_b0] : tg_b0;
         tg_b4 = (tg_b5 == 2U) ? tg_smpte_bot_num[tg_b0 + 1U] : (uint8_t)(tg_b0 + 1U);
-        tg_t2 = tg_scale_u16(tg_w, tg_b3, tg_b2) & (uint16_t)~3U;
+        tg_t2 = tg_t3;
         tg_t3 = (tg_b0 == (uint8_t)(tg_b1 - 1U)) ? tg_w
               : (tg_scale_u16(tg_w, tg_b4, tg_b2) & (uint16_t)~3U);
         tg_rx0 = tg_t2;
@@ -415,7 +420,7 @@ static void tg_draw_checker(void) MS_SAMEBANK
         for (tg_t4 = tg_t5; tg_t4 < tg_t6; tg_t4++) {
             tg_ry0 = tg_t4;
             tg_l0 = ((tg_t4 & 1U) == 0U) ? 235U : 16U;
-            tg_l1 = (tg_b2 == 0U) ? tg_l0 : ((tg_l0 == 235U) ? 16U : 235U);
+            tg_l1 = (tg_b2 == 0U) ? tg_l0 : (uint8_t)(251U - tg_l0);
             tg_fill_rect();
         }
     }
@@ -487,8 +492,9 @@ static void tg_draw_ramp(void) MS_SAMEBANK
 
     /* Top strip: 16-step discrete 0..255 grayscale reference. */
     tg_ry0 = 0U; tg_rh = tg_t0;
+    tg_t5 = 0U;
     for (tg_b0 = 0U; tg_b0 < 16U; tg_b0++) {
-        tg_t4 = tg_scale_u16(tg_w, tg_b0, 16U) & (uint16_t)~3U;
+        tg_t4 = tg_t5;
         tg_t5 = (tg_b0 == 15U) ? tg_w : (tg_scale_u16(tg_w, (uint8_t)(tg_b0 + 1U), 16U) & (uint16_t)~3U);
         tg_rx0 = tg_t4; tg_rw = (uint16_t)(tg_t5 - tg_t4);
         tg_set_gray((uint8_t)((tg_b0 << 4) | tg_b0));
@@ -625,12 +631,12 @@ static void tg_draw_avsync_init(void) MS_SAMEBANK
 
     /* Pre-fill Buffer 1 (0x010000) with 100% pure white flash frame. */
     tg_buf_hi = 0x01U;
-    tg_l0 = 255U; tg_cb = 128U; tg_cr = 128U;
+    tg_set_gray(255U);
     tg_clear_canvas();
 
     /* Build Buffer 0 (0x000000) dark background + header + beat bar. */
     tg_buf_hi = 0x00U;
-    tg_l0 = 16U; tg_cb = 128U; tg_cr = 128U;
+    tg_set_gray(16U);
     tg_clear_canvas();
 
     tg_t1 = 14U;
@@ -701,14 +707,6 @@ static void tg_read_live_osd_row(void) MS_SAMEBANK
     }
 }
 
-static void tg_write_word_wa(uint32_t addr) MS_SAMEBANK
-{
-    tg_wa = addr;
-    tg_set_addr_wa();
-    tg_sd[8] = 1U;
-    tg_sdram_write_burst_asm();
-}
-
 static void tg_draw_live_osd_row_nv12(void) MS_SAMEBANK
 {
     tg_b1 = (uint8_t)(tg_t0 >> 2);
@@ -729,10 +727,12 @@ static void tg_draw_live_osd_row_nv12(void) MS_SAMEBANK
             tg_sd[1] = tg_osd_luma[tg_b3 & 0x0FU];
             tg_sd[2] = tg_osd_luma[tg_b4 >> 4];
             tg_sd[3] = tg_osd_luma[tg_b4 & 0x0FU];
-            tg_write_word_wa(tg_ya);
+            tg_wa = tg_ya;
+            tg_burst_wa(1U);
             if (tg_b2 != 0U) {
                 tg_set_sd_pair(0x80U, 0x80U);
-                tg_write_word_wa(tg_uva);
+                tg_wa = tg_uva;
+                tg_burst_wa(1U);
             }
         }
         tg_ya++;
@@ -753,7 +753,8 @@ static void tg_draw_live_osd_row_yuy2(void) MS_SAMEBANK
         if (pp != 0U) {
             tg_sd[0] = tg_osd_luma[pp >> 4];
             tg_sd[2] = tg_osd_luma[pp & 0x0FU];
-            tg_write_word_wa(tg_ya);
+            tg_wa = tg_ya;
+            tg_burst_wa(1U);
         }
         tg_ya++;
     }
@@ -852,25 +853,19 @@ void testgen_audio_sync(uint8_t enable)
         EA = 1;
 }
 
+static volatile __xdata uint8_t * const __code tg_init_zero_vars[15] = {
+    &testgen_mode, &testgen_flags, &testgen_dirty, &testgen_active,
+    &testgen_ready, &testgen_audio_active, &avsync_vsync_en, &avsync_mod,
+    &avsync_beep_ms, &avsync_frame_seq, &osd_live_valid, &osd_live_force,
+    &osd_live_dirty, &osd_sdram_awake, &osd_sdram_wake_req,
+};
+
 void testgen_init(void)
 {
-    testgen_mode = TESTGEN_OFF;
-    testgen_flags = 0U;
-    testgen_dirty = 0U;
-    testgen_active = 0U;
-    testgen_ready = 0U;
-    testgen_audio_active = 0U;
-    avsync_vsync_en = 0U;
-    avsync_mod = 0U;
-    avsync_beep_ms = 0U;
-    avsync_frame_seq = 0U;
-    osd_live_valid = 0U;
-    osd_live_force = 0U;
-    osd_live_dirty = 0U;
-    osd_rx_armed = 0U;
-    osd_rx_rem = 0U;
-    osd_sdram_awake = 0U;
-    osd_sdram_wake_req = 0U;
+    uint8_t i;
+
+    for (i = 0U; i < (uint8_t)(sizeof(tg_init_zero_vars) / sizeof(tg_init_zero_vars[0])); i++)
+        *tg_init_zero_vars[i] = 0U;
     testgen_isr_reset();
     tg_w = TESTGEN_MAX_CANVAS_W;
     tg_h = TESTGEN_MAX_CANVAS_H;

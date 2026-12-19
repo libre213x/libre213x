@@ -5,6 +5,11 @@
 #include <stdint.h>
 #include "ms213x.h"
 #include "config.h"
+#include "cfg.h"
+
+#if MS_TX_CTRL_CAPABLE
+uint8_t video_cap_pat_hw(void) MS_SAMEBANK;
+#endif
 
 /* BANK0-internal helpers shared between video_common.c and video_v2.c / video_v3.c. */
 void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK;

@@ -162,8 +162,8 @@ static void scaler_compute_win(void) MS_SAMEBANK
                 && ((uint32_t)sc_in_pclk * (uint32_t)sc_win_w)
                    >= ((uint32_t)(wr_lim + 1U) * (uint32_t)sc_src_w))
                 wr_over = 1U;
-            bw_over = ((budget / ((uint32_t)sc_win_h * (uint32_t)tot_fps))
-                       < (uint32_t)sc_win_w) ? 1U : 0U;
+            bw_over = (budget < ((uint32_t)sc_win_w * (uint32_t)sc_win_h
+                                  * (uint32_t)tot_fps)) ? 1U : 0U;
             if (bw_over != 0U || wr_over != 0U) {
                 if (bw_over == 0U && sc_src_w >= 2560U
                     && sc_disp_w == 1920U && sc_win_w > 1280U)
@@ -192,10 +192,25 @@ static uint8_t sc_decim_band(uint16_t num, uint16_t den) MS_SAMEBANK
 static const __code uint8_t sc_hdecim_tbl[5] = { 0x04U, 0x08U, 0x10U, 0x20U, 0x30U };
 static const __code uint8_t sc_vdecim_tbl[5] = { 0x03U, 0x00U, 0x00U, 0x24U, 0x44U };
 
+struct sc_w16_map {
+    uint16_t addr;
+    const __xdata uint16_t *src;
+};
+
+static const __code struct sc_w16_map sc_w16_tbl[6] = {
+    { REG_SCALER_IN_W, &sc_src_w },
+    { REG_SCALER_IN_H, &sc_src_h },
+    { REG_OUT_WIDTH,   &sc_win_w },
+    { REG_OUT_HEIGHT,  &sc_win_h },
+    { REG_SCALE_WIN_W, &sc_disp_w },
+    { REG_SCALE_WIN_H, &sc_disp_h },
+};
+
 static void scaler_apply_state(void) MS_SAMEBANK
 {
     uint8_t sel;
     uint8_t sctl;
+    uint8_t i;
 
     /* Clear stale H-crop window outside non-standard 4K custom offsets. */
     if (sc_predec == 0U)
@@ -207,11 +222,11 @@ static void scaler_apply_state(void) MS_SAMEBANK
         sc_src_h >>= 1;
     scaler_compute_win();
 
-    /* Stage A: Pre-SDRAM downscaler / decimator (0xF601..0xF60F). */
-    reg_write_le16(REG_SCALER_IN_W, sc_src_w);
-    reg_write_le16(REG_SCALER_IN_H, sc_src_h);
-    reg_write_le16(REG_OUT_WIDTH,   sc_win_w);
-    reg_write_le16(REG_OUT_HEIGHT,  sc_win_h);
+    /* Stage A & B dimensions: pre-SDRAM window + post-SDRAM display window (0xF604..0xF663). */
+    reg_write_le16(REG_HSCALE, scale_ratio_q12(sc_win_w, sc_disp_w));
+    reg_write_le16(REG_VSCALE, scale_ratio_q12(sc_win_h, sc_disp_h));
+    for (i = 0U; i < 6U; i++)
+        reg_write_le16(sc_w16_tbl[i].addr, *sc_w16_tbl[i].src);
 
     sel = sc_decim_band(sc_src_w, sc_win_w);
     XBYTE[REG_SCALER_HDECIM] = (XBYTE[REG_SCALER_HDECIM] & ((sel == 0U) ? 0xC0U : 0xC3U))
@@ -219,12 +234,6 @@ static void scaler_apply_state(void) MS_SAMEBANK
 
     sel = sc_decim_band(sc_src_h, sc_win_h);
     XBYTE[REG_SCALER_VDECIM] = sc_vdecim_tbl[sel];
-
-    /* Stage B: Post-SDRAM Q12 upscaler (0xF65B..0xF663); write disp size to 0xF660/0xF662. */
-    reg_write_le16(REG_HSCALE,      scale_ratio_q12(sc_win_w, sc_disp_w));
-    reg_write_le16(REG_VSCALE,      scale_ratio_q12(sc_win_h, sc_disp_h));
-    reg_write_le16(REG_SCALE_WIN_W, sc_disp_w);
-    reg_write_le16(REG_SCALE_WIN_H, sc_disp_h);
 
     /* Commit both latches only when OTG/scaler clocks are active; preserve 0xF600[7]. */
     sctl = (XBYTE[REG_SCALER_STROBE] & (uint8_t)~0x81U)

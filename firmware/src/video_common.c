@@ -338,6 +338,24 @@ static void pu_snap_read(void) MS_SAMEBANK
     EA = 1;
 }
 
+static uint8_t video_want_stream(void) MS_SAMEBANK
+{
+    return UVC_WANT_STREAM();
+}
+
+#if MS_TX_CTRL_CAPABLE
+uint8_t video_cap_pat_hw(void) MS_SAMEBANK
+{
+    uint8_t v = tx_ctrl.cap_pattern;
+
+    if (v == 0U)
+        return TX_CAP_PAT_DEF_HW;
+    if (v == TX_CAP_PAT_DEF_HW)
+        return 0U;
+    return v;
+}
+#endif
+
 void stream_state_sync(void)
 {
     uint8_t want;
@@ -419,7 +437,7 @@ void stream_state_sync(void)
     }
 
     /* Keep EA=0 strictly around shared DWC3/EP7 handoffs, never across PLL/video spins. */
-    want = uvc_want_stream();
+    want = video_want_stream();
     EA = 0;
     if (want != 0U) {
         if (dwc.usb_state == USB_STATE_CONFIGURED
@@ -466,7 +484,7 @@ void stream_state_sync(void)
             frame_rate_apply();
 #endif
         saved_st = video_restart_begin(&settle_ms);
-        want = uvc_want_stream();
+        want = video_want_stream();
         EA = 0;
         video_restarting = 0U;
         if (stream_live != 0U && want != 0U && vs_dirty == 0U && video_stop_pending == 0U) {
@@ -495,7 +513,7 @@ void stream_state_sync(void)
 #endif
         /* Keep USB INT0 and timers responsive across the frame settle delay. */
         while (settle_ms != 0U) {
-            if (stream_live == 0U || uvc_want_stream() == 0U || vs_dirty != 0U
+            if (stream_live == 0U || video_want_stream() == 0U || vs_dirty != 0U
 #if MS_IS_S_SERIES
                 || video_stop_pending != 0U
 #endif
@@ -508,7 +526,7 @@ void stream_state_sync(void)
             spin2(1U);
             settle_ms--;
         }
-        want = uvc_want_stream();
+        want = video_want_stream();
         EA = 0;
         live = stream_live;
         dirty = vs_dirty;

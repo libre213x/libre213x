@@ -123,28 +123,24 @@ static const __code struct reg8_op aupll_post_seq[] = {
 /* Keep n16 16-bit (400..781 must not wrap mod 256) and clamp pkt_size <= 0x100 with burst_sel = 6. */
 void audio_clk_div_config(uint16_t rate, uint8_t x2)
 {
+    static const __code uint8_t pkt_tbl[3]   = { 0x40U, 0x80U, 0x00U };
+    static const __code uint8_t burst_tbl[3] = { 0x10U, 0x30U, 0x60U };
     uint16_t n16;
-    uint16_t pkt_size;
-    uint8_t n;
     uint8_t fifo_sel;
-    uint8_t burst_sel;
+    uint8_t idx;
 
     if (rate < AUDIO_RATE_MIN || rate > AUDIO_RATE_MAX)
         return;
 
     n16 = (uint16_t)(200000UL / (uint32_t)rate);
-    if (n16 >= 0x80U)      { n = 0x80U; fifo_sel = 6U; }
-    else if (n16 >= 0x40U) { n = 0x40U; fifo_sel = 5U; }
-    else                   { n = 0x20U; fifo_sel = 4U; }
-
-    pkt_size = (uint16_t)n * (x2 ? 2U : 4U);
-    if (pkt_size >= 0x100U)     { pkt_size = 0x100U; burst_sel = 6U; }
-    else if (pkt_size >= 0x80U) { pkt_size = 0x80U;  burst_sel = 3U; }
-    else                        { pkt_size = 0x40U;  burst_sel = 1U; }
+    fifo_sel = (n16 >= 0x80U) ? 6U : ((n16 >= 0x40U) ? 5U : 4U);
+    idx = (uint8_t)(fifo_sel - 4U);
+    if (x2 == 0U && idx < 2U)
+        idx++;
 
     reg_apply_seq(aupll_pre_seq, REG_SEQ_LEN(aupll_pre_seq));
-    XBYTE[REG_AUPLL_FC08]  = (uint8_t)pkt_size;
-    XBYTE[REG_AUPLL_FC00]  = (XBYTE[REG_AUPLL_FC00] & 0x0FU) | (uint8_t)(burst_sel << 4);
+    XBYTE[REG_AUPLL_FC08]  = pkt_tbl[idx];
+    XBYTE[REG_AUPLL_FC00]  = (XBYTE[REG_AUPLL_FC00] & 0x0FU) | burst_tbl[idx];
     XBYTE[REG_AUPLL_FC03]  = 0x20U;
     XBYTE[REG_AUPLL_FC05]  = fifo_sel;
 #if MS_IS_S_SERIES

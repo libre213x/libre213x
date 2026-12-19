@@ -158,7 +158,7 @@ void video_mute_set(uint8_t on)
 #if MS_TX_CTRL_CAPABLE
     if (tx_ctrl.cap_blank_en != 0U) {
         XBYTE[REG_TST_PAT_SEL] = (XBYTE[REG_TST_PAT_SEL] & (uint8_t)~0x1FU)
-                               | tx_cap_pat_xlat(tx_ctrl.cap_pattern);
+                               | video_cap_pat_hw();
         XBYTE[REG_VIDEO_MUTE] |= 0x01U;
         return;
     }
@@ -590,13 +590,14 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
 
     st = (uint8_t)((XBYTE[REG_VIDEO_MUTE] << 7) | (XBYTE[REG_TST_PAT_SEL] & 0x1FU));
 #if MS_TX_CTRL_CAPABLE
-    XBYTE[REG_TST_PAT_SEL] = (XBYTE[REG_TST_PAT_SEL] & (uint8_t)~0x1FU)
-                           | ((tx_ctrl.cap_blank_en != 0U)
-                              ? tx_cap_pat_xlat(tx_ctrl.cap_pattern) : 0U);
-#else
-    XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+    if (tx_ctrl.cap_blank_en != 0U) {
+        video_mute_set(1U);
+    } else
 #endif
-    XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
+    {
+        XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
+        XBYTE[REG_VIDEO_MUTE]  |= 0x01U;
+    }
 
 #if !MS_DEMO_HOOKS
     saved_f008 = XBYTE[REG_SYS_F008] & 0x04U;
