@@ -24,7 +24,7 @@ import {
   triggerDownload,
 } from './ui_common.js';
 
-export { handleFileChange, state };
+export { handleConnect, handleFileChange, state };
 
 const $ = (id) => document.getElementById(id);
 
@@ -42,6 +42,7 @@ const state = {
   manifest: null,
   loadingRelease: false,
   awaitingRecoveryReconnect: false,
+  recoveryPickerEmpty: false,
   pendingFlashAfterRecovery: false,
   backupKey: null,
 };
@@ -96,7 +97,9 @@ function updateUI() {
   if (!state.device) {
     if (state.awaitingRecoveryReconnect) {
       btnConnect.textContent = 'Reconnect recovery device';
-      devStatus.textContent = 'Waiting for recovery device (345f:0001)';
+      devStatus.textContent = state.recoveryPickerEmpty
+        ? 'Recovery device not listed in Browser HID (older v0.7.1 firmware). Use CLI: ms213xtool flash <firmware.bin> --in-recovery'
+        : 'Waiting for recovery device (345f:0001)';
     } else {
       btnConnect.textContent = 'Connect';
       devStatus.textContent = 'Not connected';
@@ -203,11 +206,14 @@ async function handleConnect() {
       const filters = isRecoveryReconnect ? WEBHID_RECOVERY_FILTERS : WEBHID_FILTERS;
       const hidDev = await requestMs213xDevice(filters);
       if (!hidDev) {
-        logLine(
-          isRecoveryReconnect
-            ? 'No recovery device selected.'
-            : 'Device selection cancelled.'
-        );
+        if (isRecoveryReconnect) {
+          state.recoveryPickerEmpty = true;
+          logLine(
+            'No recovery device selected. On macOS/Linux, older v0.7.1 recovery mode lacks HID Interrupt IN EP 0x84 and is hidden from Browser HID until updated; flash via CLI instead: ms213xtool flash <firmware.bin> --in-recovery (or replug USB to exit recovery).'
+          );
+        } else {
+          logLine('Device selection cancelled.');
+        }
         return;
       }
 
@@ -223,6 +229,7 @@ async function handleConnect() {
       }
       state.device = dev;
       state.awaitingRecoveryReconnect = false;
+      state.recoveryPickerEmpty = false;
       logLine(
         `Connected: ${formatDeviceLine(dev)} [chip_id=${dev.info.chipId.primaryHex}, framing=${dev.info.framing}]`
       );
@@ -365,6 +372,7 @@ async function handleFlash() {
       await enterRecovery(dev, { onLog: logLine });
       state.device = null;
       state.awaitingRecoveryReconnect = true;
+      state.recoveryPickerEmpty = false;
       state.pendingFlashAfterRecovery = true;
       logLine('Wait ~1s, then click "Reconnect recovery device".');
       return;

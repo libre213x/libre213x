@@ -154,6 +154,7 @@ import {
 } from './js/config_app.js';
 
 import {
+  handleConnect as flashHandleConnect,
   handleFileChange as flashHandleFileChange,
   state as flashState,
 } from './js/app.js';
@@ -3503,5 +3504,100 @@ test('app & config_app: handleFileChange and handleEdidFile catch file read and 
     });
     assert.equal(configState.uploadedEdidBytes, null);
     assert.match(getEl('log').textContent, /EDID file error \(corrupt\.edid\):/);
+  });
+});
+
+test('webhid & app: stock 345f:0001 4095B Report 1 padding and empty recovery picker CLI fallback', async () => {
+  const paddedDev = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x0001,
+    opened: false,
+    collections: [
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 1, items: [{ reportSize: 8, reportCount: 4095 }] },
+          { reportId: 2, items: [{ reportSize: 8, reportCount: 4095 }] },
+          { reportId: 3, items: [{ reportSize: 8, reportCount: 4095 }] },
+        ],
+      },
+    ],
+    sent: [],
+    async open() {
+      this.opened = true;
+    },
+    async close() {
+      this.opened = false;
+    },
+    async sendFeatureReport(rid, data) {
+      this.sent.push({ rid, data: new Uint8Array(data) });
+    },
+    async receiveFeatureReport(rid) {
+      assert.equal(rid, 1);
+      const out = new Uint8Array(4096);
+      out[0] = 0x01;
+      out.set([0xF4, 0x00, 0x00, 0x00, 0x00, 0xEF, 0x40, 0x14], 1);
+      return new DataView(out.buffer);
+    },
+  };
+
+  const info = inspectDeviceCollections(paddedDev);
+  assert.equal(info.framing, Framing.NUMBERED_REPORT1);
+  assert.equal(info.report1PayloadLen, 4095);
+  assert.equal(info.hasBulkReport3, true);
+  assert.equal(info.report3PayloadLen, 4095);
+
+  const tr = new WebHidTransport(paddedDev, info);
+  await tr.open();
+  const cmd = new Uint8Array([0xF4, 0, 0, 0, 0, 0, 0, 0]);
+  const rx = await tr.xfer8(cmd);
+  assert.equal(paddedDev.sent.length, 1);
+  assert.equal(paddedDev.sent[0].rid, 1);
+  assert.equal(paddedDev.sent[0].data.length, 4095);
+  assert.deepEqual(Array.from(paddedDev.sent[0].data.subarray(0, 8)), Array.from(cmd));
+  assert.ok(paddedDev.sent[0].data.subarray(8).every((b) => b === 0));
+  assert.deepEqual(Array.from(rx), [0xF4, 0x00, 0x00, 0x00, 0x00, 0xEF, 0x40, 0x14]);
+
+  // Also accept unprefixed 4095 B padded reply.
+  const unprefixed = new Uint8Array(4095);
+  unprefixed.set([0xB5, 0x1F, 0xC0, 0x34, 0x5F, 0x21, 0x31, 0x00], 0);
+  const rxUnprefixed = extractFeaturePayload(new DataView(unprefixed.buffer), 1, 8, 4095);
+  assert.deepEqual(Array.from(rxUnprefixed), [0xB5, 0x1F, 0xC0, 0x34, 0x5F, 0x21, 0x31, 0x00]);
+  await tr.close();
+
+  // Reject 4095 B Report 1 if IDs 2 and 3 are not both present.
+  assert.throws(
+    () =>
+      inspectDeviceCollections({
+        vendorId: MACROSILICON_VID,
+        productId: 0x0001,
+        collections: [
+          {
+            usagePage: 0xFF00,
+            usage: 0x0001,
+            featureReports: [
+              { reportId: 1, items: [{ reportSize: 8, reportCount: 4095 }] },
+              { reportId: 3, items: [{ reportSize: 8, reportCount: 4095 }] },
+            ],
+          },
+        ],
+      }),
+    /Unsupported HID feature report layout/
+  );
+
+  // Empty recovery picker shows actionable CLI fallback for older v0.7.1 firmware.
+  await withMockDom({}, async ({ getEl, setNavigator }) => {
+    setNavigator({ hid: { requestDevice: async () => [] } });
+    flashState.device = null;
+    flashState.busy = false;
+    flashState.awaitingRecoveryReconnect = true;
+    flashState.recoveryPickerEmpty = false;
+    await flashHandleConnect();
+    assert.equal(flashState.recoveryPickerEmpty, true);
+    assert.match(getEl('device-status').textContent, /ms213xtool flash .*--in-recovery/);
+    assert.match(getEl('log').textContent, /ms213xtool flash .*--in-recovery/);
+    flashState.awaitingRecoveryReconnect = false;
+    flashState.recoveryPickerEmpty = false;
   });
 });

@@ -206,15 +206,24 @@ export function inspectDeviceCollections(device) {
     }
   }
 
-  const hasId1Len8 = featureById.get(1) === PAYLOAD_LEN;
-  if (hasId1Len8) {
-    const r2Len = featureById.get(BULK_REPORT2_ID) || 0;
-    const r3Bytes = featureById.get(BULK_REPORT_ID) || 0;
-    const report3PayloadLen = supportedReport3PayloadLen(r3Bytes);
+  const r1Len = featureById.get(1) || 0;
+  const r2Len = featureById.get(BULK_REPORT2_ID) || 0;
+  const r3Bytes = featureById.get(BULK_REPORT_ID) || 0;
+  const report3PayloadLen = supportedReport3PayloadLen(r3Bytes);
+  const hasId1Len8 = r1Len === PAYLOAD_LEN;
+  // Accept padded Report ID 1 (4095/4096 B) ONLY when IDs 2 and 3 are also
+  // present on this vendor collection (stock 345f:0001 / shared-Usage OS
+  // stacks reporting collection max length on all Feature report IDs).
+  const hasPaddedId1 =
+    (r1Len === 4095 || r1Len === 4096) &&
+    featureById.has(BULK_REPORT2_ID) &&
+    report3PayloadLen !== null;
+  if (hasId1Len8 || hasPaddedId1) {
     return {
       usagePage,
       usage,
       framing: Framing.NUMBERED_REPORT1,
+      report1PayloadLen: r1Len,
       hasReport2: r2Len === BULK_REPORT2_PAYLOAD_LEN,
       hasBulkReport3: report3PayloadLen !== null,
       report3PayloadLen,
@@ -236,6 +245,7 @@ export function inspectDeviceCollections(device) {
       usagePage,
       usage,
       framing: Framing.UNNUMBERED_REPORT0,
+      report1PayloadLen: PAYLOAD_LEN,
       hasReport2: false,
       hasBulkReport3: false,
       report3PayloadLen: null,
@@ -248,8 +258,9 @@ export function inspectDeviceCollections(device) {
 }
 
 // Cross-OS WebHID receiveFeatureReport DataView normalization:
-// Strip leading reportId byte ONLY when dv.byteLength === expected + 1 && dv.getUint8(0) === reportId.
-export function extractFeaturePayload(dv, reportId, expectedLen) {
+// Strip leading reportId byte ONLY when prefixed by reportId; also accept
+// OS-padded feature reports matching declaredReportLen (> expectedLen).
+export function extractFeaturePayload(dv, reportId, expectedLen, declaredReportLen = expectedLen) {
   if (!dv || typeof dv.byteLength !== 'number') {
     throw new Error('Invalid DataView from receiveFeatureReport');
   }
@@ -263,6 +274,9 @@ export function extractFeaturePayload(dv, reportId, expectedLen) {
     return new Uint8Array(dv.buffer, dv.byteOffset + 1, expectedLen).slice();
   }
   if (dv.byteLength > expectedLen && reportId === 0) {
+    return new Uint8Array(dv.buffer, dv.byteOffset, expectedLen).slice();
+  }
+  if (declaredReportLen > expectedLen && dv.byteLength === declaredReportLen) {
     return new Uint8Array(dv.buffer, dv.byteOffset, expectedLen).slice();
   }
   throw new Error(
@@ -305,11 +319,28 @@ export class WebHidTransport {
     this.desc = descriptorInfo || inspectDeviceCollections(hidDevice);
     this.framing = this.desc.framing;
     this.reportId = framingReportId(this.framing);
+    this.report1PayloadLen = this.desc.report1PayloadLen || PAYLOAD_LEN;
     this.hasReport2 = this.desc.hasReport2;
     this.hasBulkReport3 = this.desc.hasBulkReport3;
     this.report3PayloadLen = this.desc.report3PayloadLen;
     this.unshiftedReport1 = false;
     this._queue = Promise.resolve();
+  }
+
+  // Pad numbered Report 1 command payloads to the OS-reported feature report
+  // length (4095/4096 B on stock 345f:0001 / shared-Usage OS stacks) with the
+  // 8-byte command in bytes 0..8 and zero trailing bytes. Only activates when
+  // inspectDeviceCollections verified IDs 1, 2, and 3 on a vendor collection.
+  _formatCmdPayload(payload8) {
+    if (
+      this.framing === Framing.NUMBERED_REPORT1 &&
+      this.report1PayloadLen > PAYLOAD_LEN
+    ) {
+      const padded = new Uint8Array(this.report1PayloadLen);
+      padded.set(payload8, 0);
+      return padded;
+    }
+    return payload8;
   }
 
   async open() {
@@ -332,9 +363,9 @@ export class WebHidTransport {
   }
 
   async _sendAndRecv8Unlocked(payload8, allowUnshiftedTransform = true) {
-    await this.device.sendFeatureReport(this.reportId, payload8);
+    await this.device.sendFeatureReport(this.reportId, this._formatCmdPayload(payload8));
     const dv = await this.device.receiveFeatureReport(this.reportId);
-    const rx = extractFeaturePayload(dv, this.reportId, PAYLOAD_LEN);
+    const rx = extractFeaturePayload(dv, this.reportId, PAYLOAD_LEN, this.report1PayloadLen);
     if (
       allowUnshiftedTransform &&
       this.framing === Framing.NUMBERED_REPORT1 &&
@@ -369,7 +400,7 @@ export class WebHidTransport {
   async sendFlashCmd(payload8, family = null) {
     validateFlashReport(this.reportId, payload8, this.vid, this.pid, this.framing, family);
     return this._enqueue(async () => {
-      await this.device.sendFeatureReport(this.reportId, payload8);
+      await this.device.sendFeatureReport(this.reportId, this._formatCmdPayload(payload8));
     });
   }
 
@@ -381,7 +412,7 @@ export class WebHidTransport {
     const arm = encodeBulkFlashArm(offset, len);
     const verifiedLen = validateBulkArmReport(this.reportId, arm, this.vid, this.pid, this.framing);
     return this._enqueue(async () => {
-      await this.device.sendFeatureReport(this.reportId, arm);
+      await this.device.sendFeatureReport(this.reportId, this._formatCmdPayload(arm));
       try {
         const dv = await this.device.receiveFeatureReport(BULK_REPORT_ID);
         let raw;
@@ -415,7 +446,7 @@ export class WebHidTransport {
     wirePayload.set(chunk, 0);
 
     return this._enqueue(async () => {
-      await this.device.sendFeatureReport(this.reportId, arm);
+      await this.device.sendFeatureReport(this.reportId, this._formatCmdPayload(arm));
       try {
         await this.device.sendFeatureReport(BULK_REPORT_ID, wirePayload);
       } catch (err) {
@@ -448,7 +479,7 @@ export class WebHidTransport {
     pkt.fill(0xFF);
     pkt.set(chunk, 0);
     return this._enqueue(async () => {
-      await this.device.sendFeatureReport(this.reportId, arm);
+      await this.device.sendFeatureReport(this.reportId, this._formatCmdPayload(arm));
       try {
         await this.device.sendFeatureReport(BULK_REPORT2_ID, pkt);
       } catch (err) {
@@ -496,10 +527,10 @@ export class WebHidTransport {
     const arm = encodeBulkFlashArm(offset, PAYLOAD_LEN);
     validateBulkArmReport(this.reportId, arm, this.vid, this.pid, this.framing);
     return this._enqueue(async () => {
-      await this.device.sendFeatureReport(this.reportId, arm);
+      await this.device.sendFeatureReport(this.reportId, this._formatCmdPayload(arm));
       try {
         const dv = await this.device.receiveFeatureReport(this.reportId);
-        return extractFeaturePayload(dv, this.reportId, PAYLOAD_LEN);
+        return extractFeaturePayload(dv, this.reportId, PAYLOAD_LEN, this.report1PayloadLen);
       } catch (err) {
         await this._disarmBulkUnlocked();
         throw err;

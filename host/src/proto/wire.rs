@@ -359,10 +359,11 @@ pub fn classify_report_descriptor(
         return Err(ProtoError::UnexpectedReportDescriptor { len: 0 });
     }
 
+    let mut usage_page: u32 = 0;
     let mut report_id: Option<u8> = None;
     let mut report_size: u32 = 0;
     let mut report_count: u32 = 0;
-    let mut feature_reports: Vec<(Option<u8>, u32)> = Vec::new();
+    let mut feature_reports: Vec<(Option<u8>, u32, u32)> = Vec::new();
 
     let mut i = 0;
     while i < desc.len() {
@@ -401,6 +402,7 @@ pub fn classify_report_descriptor(
 
         match (item_type, item_tag) {
             // Global items
+            (1, 0x00) => usage_page = val,
             (1, 0x07) => report_size = val,
             (1, 0x08) => {
                 let id = u8::try_from(val)
@@ -412,20 +414,33 @@ pub fn classify_report_descriptor(
             (0, 0x0B) => {
                 let total_bits = report_size.saturating_mul(report_count);
                 if total_bits % 8 == 0 {
-                    feature_reports.push((report_id, total_bits / 8));
+                    feature_reports.push((report_id, total_bits / 8, usage_page));
                 }
             }
             _ => {}
         }
     }
 
-    let has_id1_8 = feature_reports.contains(&(Some(1), 8));
+    let has_id1_8 = feature_reports
+        .iter()
+        .any(|&(rid, bytes, _)| rid == Some(1) && bytes == 8);
     let report3_bytes = feature_reports
         .iter()
-        .filter(|(rid, _)| *rid == Some(BULK_REPORT_ID))
-        .fold(0u32, |acc, (_, bytes)| acc.saturating_add(*bytes));
+        .filter(|(rid, _, _)| *rid == Some(BULK_REPORT_ID))
+        .fold(0u32, |acc, (_, bytes, _)| acc.saturating_add(*bytes));
     let report3_payload_len = supported_report3_payload_len(report3_bytes);
-    if has_id1_8 {
+    let has_vendor_id2 = feature_reports
+        .iter()
+        .any(|&(rid, _, up)| rid == Some(2) && up >= 0xFF00);
+    let has_vendor_id1_padded = feature_reports
+        .iter()
+        .any(|&(rid, bytes, up)| rid == Some(1) && matches!(bytes, 4095 | 4096) && up >= 0xFF00)
+        && has_vendor_id2
+        && feature_reports
+            .iter()
+            .any(|&(rid, _, up)| rid == Some(BULK_REPORT_ID) && up >= 0xFF00)
+        && report3_payload_len.is_some();
+    if has_id1_8 || has_vendor_id1_padded {
         return Ok(DescriptorInfo {
             len: desc.len(),
             framing: Framing::NumberedReport1,
@@ -434,7 +449,8 @@ pub fn classify_report_descriptor(
         });
     }
 
-    let is_single_unnumbered_8 = feature_reports.len() == 1 && feature_reports[0] == (None, 8);
+    let is_single_unnumbered_8 =
+        feature_reports.len() == 1 && feature_reports[0].0.is_none() && feature_reports[0].1 == 8;
     if is_single_unnumbered_8 {
         if is_s_series_pid(vid, pid) {
             return Err(ProtoError::UnsupportedFullSpeedS { vid, pid });
@@ -1929,6 +1945,40 @@ mod tests {
         assert_eq!(bulk_report3_wire_len(4094), None);
         assert_eq!(bulk_report3_wire_len(4097), None);
         assert_eq!(bulk_report3_wire_len(0), None);
+    }
+
+    #[test]
+    fn descriptor_guard_accepts_stock_4095b_id1_only_with_vendor_ids_2_and_3() {
+        // Stock 345f:0001 / shared-Usage descriptor exposing 4095 B on IDs 1, 2, 3.
+        let desc_4095_all: [u8; 56] = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x01,
+            0xB1, 0x02, //
+            0x85, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x02,
+            0xB1, 0x02, //
+            0x85, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x03,
+            0xB1, 0x02, 0xC0,
+        ];
+        let ok = classify_report_descriptor(&desc_4095_all, 0x345F, 0x0001).unwrap();
+        assert_eq!(ok.framing, Framing::NumberedReport1);
+        assert!(ok.has_bulk_report3);
+        assert_eq!(ok.report3_payload_len, Some(4095));
+
+        // Reject 4095 B ID 1 if non-vendor usage page (< 0xFF00).
+        let mut non_vendor = desc_4095_all;
+        non_vendor[1] = 0x01;
+        non_vendor[2] = 0x00;
+        assert!(classify_report_descriptor(&non_vendor, 0x345F, 0x0001).is_err());
+
+        // Reject 4095 B ID 1 if ID 2 or ID 3 is missing.
+        let desc_no_id2: [u8; 40] = [
+            0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, //
+            0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x01,
+            0xB1, 0x02, //
+            0x85, 0x03, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0xFF, 0x0F, 0x09, 0x03,
+            0xB1, 0x02, 0xC0,
+        ];
+        assert!(classify_report_descriptor(&desc_no_id2, 0x345F, 0x0001).is_err());
     }
 
     #[test]
