@@ -50,7 +50,7 @@ fn lock_mode_spec(name: &str) -> Result<(HdmiModeSpec, u16, u16), EmuError> {
     let spec = hdmi_mode(name)
         .ok_or_else(|| EmuError::Assertion(format!("unknown HDMI mode '{name}'")))?;
     let (w, h) = match name {
-        "1080p60_rgb" => (1920, 1080),
+        "1080p60_rgb" | "1080p50_rgb" => (1920, 1080),
         "720p60_hdmi" | "720p60_dvi" => (1280, 720),
         "4k30_y444" => (3840, 2160),
         other => {
@@ -1412,6 +1412,141 @@ fn stress_s_hid_concurrency(
     ))
 }
 
+fn stress_s_mjpeg_recovery(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    v3: bool,
+) -> Result<String, EmuError> {
+    let sig_addr = sym_u16(syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(syms, "_rx_state")?;
+    let vrun_addr = sym_u16(syms, "_video_running")?;
+    let slive_addr = sym_u16(syms, "_stream_live")?;
+    let mjpeg_en_addr = sym_u16(syms, "_mjpeg_enabled")?;
+    let stream_fps_addr = sym_u16(syms, "_stream_fps")?;
+    let out_timing_addr = sym_u16(syms, "_out_timing")?;
+    let mute_reg: usize = if v3 { 0xFCB9 } else { 0xF6E9 };
+    let iso_ctl: usize = if v3 { 0xF720 } else { 0xF120 };
+    let mjpeg_base: usize = if v3 { 0xFE00 } else { 0xF800 };
+    let out_w_reg: usize = if v3 { 0xF624 } else { 0xF606 };
+    let out_h_reg: usize = if v3 { 0xF628 } else { 0xF60E };
+
+    let is_nosig_mjpg = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 0
+            && c.x[rx_st_addr] == 0
+            && (c.x[mute_reg] & 0x01) == 1
+            && c.x[vrun_addr] == 1
+            && c.x[slive_addr] == 1
+            && c.x[mjpeg_en_addr] == 1
+            && (c.x[0xF04C] & 0x03) == 0x03
+            && (c.x[0xF04D] & 0x60) == 0x60
+    });
+    let is_locked_mjpg = WaitCond::new(move |c, _m| {
+        c.x[sig_addr] == 1
+            && c.x[rx_st_addr] == 4
+            && (c.x[mute_reg] & 0x01) == 0
+            && c.x[vrun_addr] == 1
+            && c.x[slive_addr] == 1
+            && c.x[mjpeg_en_addr] == 1
+            && (c.x[0xF04C] & 0x03) == 0x03
+    });
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        uvc_set_step("c_mjpg_50", 2, 0, 1, &make_vs_probe_q(2, 1, 200_000, 0)),
+        HostStep::ep7_in(400_000),
+        HostStep::hdmi_wait_cond("mj_nosig_wait", is_nosig_mjpg.clone(), 1_500_000),
+        HostStep::snapshot("mj_nosig"),
+        HostStep::hdmi_mode("1080p50_rgb", false),
+        HostStep::hdmi_wait_cond("mj_lock1_wait", is_locked_mjpg.clone(), 2_500_000),
+        HostStep::wait(40_000),
+        HostStep::snapshot("mj_lock1"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("mj_unplug_wait", is_nosig_mjpg, 1_500_000),
+        HostStep::wait(40_000),
+        HostStep::snapshot("mj_unplug"),
+        HostStep::hdmi_mode("1080p50_rgb", false),
+        HostStep::hdmi_wait_cond("mj_lock2_wait", is_locked_mjpg, 2_500_000),
+        HostStep::wait(40_000),
+        HostStep::snapshot("mj_lock2"),
+    ];
+
+    let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 18_000_000, false)?;
+
+    let qtabs = if v3 {
+        &res.model.s_mjpeg_qtabs
+    } else {
+        &res.model.mjpeg_qtabs
+    };
+    if qtabs.is_empty() {
+        return Err(EmuError::Assertion(format!(
+            "{target} S-MJPEG-RECOV empty qtabs"
+        )));
+    }
+
+    for (tag, want_sig, want_rx_st, want_mute) in [
+        ("mj_nosig", 0u8, 0u8, 1u8),
+        ("mj_lock1", 1, 4, 0),
+        ("mj_unplug", 0, 0, 1),
+        ("mj_lock2", 1, 4, 0),
+    ] {
+        let xs = &res.snapshot(tag)?.x;
+        let ot_w = r16(&xs[..], out_timing_addr + 5);
+        let ot_h = r16(&xs[..], out_timing_addr + 7);
+        let hw_w = r16(&xs[..], out_w_reg);
+        let hw_h = r16(&xs[..], out_h_reg);
+        let mj_w = r16(&xs[..], mjpeg_base + 0x21);
+        let mj_h = r16(&xs[..], mjpeg_base + 0x23);
+        if xs[sig_addr] != want_sig
+            || xs[rx_st_addr] != want_rx_st
+            || (xs[mute_reg] & 0x01) != want_mute
+            || xs[vrun_addr] != 1
+            || xs[slive_addr] != 1
+            || xs[mjpeg_en_addr] != 1
+            || xs[mjpeg_base + 0x20] != 0x01
+            || &xs[mjpeg_base..mjpeg_base + 4] != b"\x00\x00\x00\x01"
+            || (xs[0xF04C] & 0x03) != 0x03
+            || xs[iso_ctl] != 0x89
+            || xs[stream_fps_addr] != 50
+            || ot_w != 1920
+            || ot_h != 1080
+            || hw_w != 1920
+            || hw_h != 1080
+            || mj_w != 1920
+            || mj_h != 1080
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target} S-MJPEG-RECOV {tag} mismatch: sig={} rx={} mute={} vrun={} slive={} mj={} ctrl=0x{:02X} head={:02X?} F04C=0x{:02X} iso=0x{:02X} fps={} ot={}x{} hw={}x{} mj_dim={}x{}",
+                xs[sig_addr],
+                xs[rx_st_addr],
+                xs[mute_reg] & 0x01,
+                xs[vrun_addr],
+                xs[slive_addr],
+                xs[mjpeg_en_addr],
+                xs[mjpeg_base + 0x20],
+                &xs[mjpeg_base..mjpeg_base + 4],
+                xs[0xF04C],
+                xs[iso_ctl],
+                xs[stream_fps_addr],
+                ot_w,
+                ot_h,
+                hw_w,
+                hw_h,
+                mj_w,
+                mj_h
+            )));
+        }
+    }
+
+    Ok(format!(
+        "S-MJPEG-RECOV=1080p50(nosig->lock->unplug->lock,qtabs={})",
+        qtabs.len()
+    ))
+}
+
 pub fn run(args: &M4Args) -> Result<(), EmuError> {
     let t0 = Instant::now();
     let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
@@ -1457,6 +1592,13 @@ pub fn run(args: &M4Args) -> Result<(), EmuError> {
             target,
             v3,
         )?);
+        out.push(stress_s_mjpeg_recovery(
+            &code,
+            &flash_bytes,
+            &syms,
+            target,
+            v3,
+        )?);
         out
     } else {
         std::thread::scope(|s| -> Result<Vec<String>, EmuError> {
@@ -1472,6 +1614,7 @@ pub fn run(args: &M4Args) -> Result<(), EmuError> {
             });
             let h_hid =
                 s.spawn(|| stress_s_hid_concurrency(&code, &flash_bytes, &syms, target, v3));
+            let h_mj = s.spawn(|| stress_s_mjpeg_recovery(&code, &flash_bytes, &syms, target, v3));
 
             let mut out = vec![
                 h_lock.join().expect("lock thread panicked")?,
@@ -1483,6 +1626,7 @@ pub fn run(args: &M4Args) -> Result<(), EmuError> {
                 out.push(h.join().expect("loop thread panicked")?);
             }
             out.push(h_hid.join().expect("hid thread panicked")?);
+            out.push(h_mj.join().expect("mjpeg recovery thread panicked")?);
             Ok(out)
         })?
     };

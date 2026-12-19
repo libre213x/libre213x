@@ -110,6 +110,57 @@ const FORBIDDEN_CFG_HID_SPI_CALLS: &[&str] = &[
     "_nvs_poll",
 ];
 
+const ISR_BASE_MODULES: &[&str] = &[
+    "irq", "sfr_win", "spi", "dwc3", "usb", "usb_desc", "cfg_blob", "cfg", "hid", "uvc", "uac",
+];
+const ISR_V3_EXTRA_MODULES: &[&str] = &["testgen_isr", "testgen_isr_asm"];
+
+// Audited EA=0 / boot / teardown / SPI-mutex boundary primitives where main-loop
+// traversal stops instead of descending into internal ISR-module helpers.
+// Non-reentrant helpers such as _cfg_init, _tx_cap_pat_xlat, _uvc_want_stream,
+// and all reg_ops functions must NEVER be added here.
+const MAIN_ISR_BOUNDARY_CALLS: &[&str] = &[
+    "_cfg_reload_defaults",
+    "_cfg_reset_ram_live",
+    "_cfg_tx_ctrl_load_defaults",
+    "_cfg_mixer_load_defaults",
+    "_dwc3_init",
+    "_dwc3_disconnect",
+    "_dwc3_read32",
+    "_dwc3_write32",
+    "_dwc3_dctl_clr",
+    "_dwc3_disable_all_eps",
+    "_dwc3_audio_in_disable",
+    "_dwc3_video_in_disable",
+    "_dwc3_hid_in_disable",
+    "_dwc3_audio_in_start",
+    "_dwc3_audio_in_enable",
+    "_hid_init",
+    "_hid_reset_xfer",
+    "_testgen_isr_reset",
+    "_uac_on_reset",
+    "_uvc_init",
+    "_uvc_on_reset",
+    "_vs_load_defaults",
+    "_uvc_stream_start",
+    "_uvc_stream_stop_ep7",
+    "_uvc_stream_arm_hw",
+    "_spi_init",
+    "_spi_ensure_ready",
+    "_spi_set_addr24",
+    "_spi_xfer_byte",
+    "_spi_cmd_addr",
+    "_spi_erase_cmd_wait",
+    "_spi_read_cur",
+    "_spi_write_cur",
+    "_spi_erase_fw_region",
+    "_spi_flash_size_bytes",
+];
+
+const BANKED_BRANCH_STOP_OPS: &[&str] = &[
+    "sjmp", "jc", "jnc", "jz", "jnz", "jb", "jnb", "jbc", "cjne", "djnz", "ret", "reti",
+];
+
 const EXPECTED_VECTORS: &[(usize, &str)] = &[
     (0x0003, "_usb_isr"),
     (0x000B, "_timer0_isr"),
@@ -497,7 +548,10 @@ fn parse_label_symbol(line: &str) -> Option<&str> {
 fn parse_call_target(line: &str) -> Option<&str> {
     let mut parts = line.split_whitespace();
     let op = parts.next()?;
-    if !matches!(op, "lcall" | "ljmp" | "acall" | "ajmp") {
+    if !matches!(
+        op.to_ascii_lowercase().as_str(),
+        "lcall" | "ljmp" | "acall" | "ajmp"
+    ) {
         return None;
     }
     let arg = parts.next()?;
@@ -511,6 +565,53 @@ fn parse_call_target(line: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+fn parse_banked_target_load(line: &str) -> Option<&str> {
+    let mut parts = line.splitn(2, char::is_whitespace);
+    let op = parts.next()?;
+    if !op.eq_ignore_ascii_case("mov") {
+        return None;
+    }
+    let rest = parts.next()?.trim_start();
+    if rest.len() < 2 || !rest[..2].eq_ignore_ascii_case("r0") {
+        return None;
+    }
+    let after_r0 = rest[2..].trim_start();
+    let after_comma = after_r0.strip_prefix(',')?.trim_start();
+    let sym = after_comma.strip_prefix('#')?;
+    if sym.len() >= 2 && sym.starts_with('_') && sym.bytes().all(is_ident_char) {
+        Some(sym)
+    } else {
+        None
+    }
+}
+
+fn line_touches_r0(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if is_ident_char(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_ident_char(bytes[i]) {
+                i += 1;
+            }
+            let tok = &line[start..i];
+            if tok.eq_ignore_ascii_case("r0") || tok.eq_ignore_ascii_case("ar0") {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn is_allowed_isr_module(module: Option<&str>, v3: bool) -> bool {
+    let Some(m) = module else {
+        return false;
+    };
+    ISR_BASE_MODULES.contains(&m) || (v3 && ISR_V3_EXTRA_MODULES.contains(&m))
 }
 
 fn check_isr_oseg_and_calls(
@@ -555,18 +656,32 @@ fn check_isr_oseg_and_calls(
     let mut fn_calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut fn_oseg_refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut fn_area: BTreeMap<String, String> = BTreeMap::new();
+    let mut fn_module: BTreeMap<String, String> = BTreeMap::new();
 
     for text in &asm_texts {
         let mut in_oseg = false;
+        let mut cur_module: Option<String> = None;
         let mut cur_area: Option<&str> = None;
         let mut cur_fn: Option<String> = None;
+        let mut last_banked_sym: Option<String> = None;
         for raw_line in text.lines() {
             let line = raw_line.split(';').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
             }
-            if let Some(after) = line.strip_prefix(".area") {
-                let area_tok = after.split_whitespace().next().unwrap_or("");
+            let mut parts = line.split_whitespace();
+            let Some(directive) = parts.next() else {
+                continue;
+            };
+            if directive == ".module" {
+                if let Some(mod_name) = parts.next() {
+                    cur_module = Some(mod_name.to_string());
+                }
+                last_banked_sym = None;
+                continue;
+            }
+            if directive == ".area" {
+                let area_tok = parts.next().unwrap_or("");
                 let area_name = area_tok.split('(').next().unwrap_or(area_tok);
                 in_oseg = area_name == "OSEG";
                 cur_area = match area_name {
@@ -574,6 +689,7 @@ fn check_isr_oseg_and_calls(
                     _ => None,
                 };
                 cur_fn = None;
+                last_banked_sym = None;
                 continue;
             }
             if in_oseg {
@@ -588,17 +704,45 @@ fn check_isr_oseg_and_calls(
             if let Some(lbl) = parse_label_symbol(line) {
                 let name = lbl.to_string();
                 fn_area.insert(name.clone(), area.to_string());
+                if let Some(ref mod_name) = cur_module {
+                    fn_module.insert(name.clone(), mod_name.clone());
+                }
                 fn_calls.entry(name.clone()).or_default();
                 fn_oseg_refs.entry(name.clone()).or_default();
                 cur_fn = Some(name);
+                last_banked_sym = None;
+                continue;
+            }
+            if line.ends_with(':') {
+                last_banked_sym = None;
                 continue;
             }
             if let Some(ref f) = cur_fn {
-                if let Some(callee) = parse_call_target(line) {
-                    fn_calls
-                        .entry(f.clone())
-                        .or_default()
-                        .insert(callee.to_string());
+                let op_lower = directive.to_ascii_lowercase();
+                if matches!(op_lower.as_str(), "lcall" | "ljmp" | "acall" | "ajmp") {
+                    if let Some(callee) = parse_call_target(line) {
+                        if matches!(op_lower.as_str(), "lcall" | "ljmp")
+                            && callee == "__sdcc_banked_call"
+                        {
+                            let target = last_banked_sym.as_deref().unwrap_or("__sdcc_banked_call");
+                            fn_calls
+                                .entry(f.clone())
+                                .or_default()
+                                .insert(target.to_string());
+                        } else {
+                            fn_calls
+                                .entry(f.clone())
+                                .or_default()
+                                .insert(callee.to_string());
+                        }
+                    }
+                    last_banked_sym = None;
+                } else if let Some(banked_sym) = parse_banked_target_load(line) {
+                    last_banked_sym = Some(banked_sym.to_string());
+                } else if BANKED_BRANCH_STOP_OPS.contains(&op_lower.as_str())
+                    || line_touches_r0(line)
+                {
+                    last_banked_sym = None;
                 }
             }
         }
@@ -613,8 +757,9 @@ fn check_isr_oseg_and_calls(
                 if line.is_empty() {
                     continue;
                 }
-                if let Some(after) = line.strip_prefix(".area") {
-                    let area_tok = after.split_whitespace().next().unwrap_or("");
+                let mut parts = line.split_whitespace();
+                if parts.next() == Some(".area") {
+                    let area_tok = parts.next().unwrap_or("");
                     let area_name = area_tok.split('(').next().unwrap_or(area_tok);
                     in_code = matches!(area_name, "CSEG" | "HOME" | "COLD_RST" | "BANK0" | "BANK1");
                     cur_fn = None;
@@ -672,11 +817,13 @@ fn check_isr_oseg_and_calls(
                 return Err(check_err(format!("ISR {simple_isr} uses OSEG: {refs:?}")));
             }
         }
-        if v3 && syms.get(simple_isr).copied().unwrap_or(0xFFFF) >= 0x8000 {
-            return Err(check_err(format!(
-                "ISR {simple_isr} at 0x{:X} not in HOME",
-                syms[simple_isr]
-            )));
+        if v3 {
+            let addr = syms.get(simple_isr).copied().unwrap_or(0xFFFF);
+            if addr >= 0x8000 {
+                return Err(check_err(format!(
+                    "ISR {simple_isr} at 0x{addr:X} not in HOME"
+                )));
+            }
         }
     }
 
@@ -694,6 +841,13 @@ fn check_isr_oseg_and_calls(
         if FORBIDDEN_USB_ISR_NVS_CALLS.contains(&fn_name.as_str()) {
             return Err(check_err(format!(
                 "forbidden NVS/4K flash function '{fn_name}' reachable from _usb_isr"
+            )));
+        }
+        let mod_name = fn_module.get(&fn_name).map(String::as_str);
+        if !is_allowed_isr_module(mod_name, v3) {
+            return Err(check_err(format!(
+                "non-ISR module function '{fn_name}' (module={}) reachable from _usb_isr",
+                mod_name.unwrap_or("unknown")
             )));
         }
         if let Some(refs) = fn_oseg_refs.get(&fn_name) {
@@ -735,6 +889,47 @@ fn check_isr_oseg_and_calls(
         return Err(check_err(format!(
             "_usb_isr call-graph parse incomplete: {} fns",
             visited.len()
+        )));
+    }
+
+    let mut main_reach: BTreeSet<String> = BTreeSet::new();
+    let mut main_stack: Vec<String> = vec!["_main".into()];
+    while let Some(fn_name) = main_stack.pop() {
+        if !main_reach.insert(fn_name.clone()) {
+            continue;
+        }
+        if MAIN_ISR_BOUNDARY_CALLS.contains(&fn_name.as_str()) {
+            continue;
+        }
+        if let Some(callees) = fn_calls.get(&fn_name) {
+            for callee in callees {
+                if !main_reach.contains(callee) {
+                    main_stack.push(callee.clone());
+                }
+            }
+        }
+    }
+
+    if !fn_calls.contains_key("_main")
+        || !main_reach.contains("_main")
+        || !main_reach.contains("_video_init")
+        || !main_reach.contains("_hdmi_rx_poll")
+    {
+        return Err(check_err(format!(
+            "_main call-graph parse incomplete: {} fns",
+            main_reach.len()
+        )));
+    }
+
+    let shared_non_boundary: Vec<&str> = visited
+        .intersection(&main_reach)
+        .map(String::as_str)
+        .filter(|fn_name| !MAIN_ISR_BOUNDARY_CALLS.contains(fn_name))
+        .collect();
+    if !shared_non_boundary.is_empty() {
+        return Err(check_err(format!(
+            "non-reentrant function(s) reachable from both _usb_isr and _main: {}",
+            shared_non_boundary.join(", ")
         )));
     }
 
@@ -1576,6 +1771,18 @@ mod tests {
         );
         assert_eq!(parse_call_target("ljmp _cfg_hid_cmd"), Some("_cfg_hid_cmd"));
         assert_eq!(parse_call_target("mov a, r7"), None);
+        assert_eq!(
+            parse_banked_target_load("mov\tr0,#_video_init"),
+            Some("_video_init")
+        );
+        assert_eq!(
+            parse_banked_target_load("mov r0, #_hdmi_rx_poll"),
+            Some("_hdmi_rx_poll")
+        );
+        assert_eq!(
+            parse_banked_target_load("mov\tr1,#(_video_init >> 8)"),
+            None
+        );
     }
 
     #[test]
@@ -1754,18 +1961,10 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
         assert!(err.to_string().contains("MS_CAP_FLASH_SAVE"));
     }
 
-    #[test]
-    fn isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability() {
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("target/test_tmp")
-            .join(format!("check_static_nvs_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
-
+    fn build_isr_fixture_asm(helper0_body: &str, extra: &str, module: &str, area: &str) -> String {
         let mut lines = vec![
-            "\t.area CSEG (CODE)".to_string(),
+            format!("\t.module {module}"),
+            format!("\t.area {area} (CODE)"),
             "_timer0_isr:\n\treti".to_string(),
             "_int1_isr:\n\treti".to_string(),
             "_fps_lock_irq:\n\treti".to_string(),
@@ -1778,26 +1977,74 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
         }
         lines.push("\treti".to_string());
         lines.push("_dma_read_xdata:\n\tret".to_string());
-        for i in 0..22 {
+        lines.push(format!("_helper_0:\n{helper0_body}"));
+        for i in 1..22 {
             lines.push(format!("_helper_{i}:\n\tret"));
         }
-        let base_asm = lines.join("\n") + "\n";
+        if !extra.is_empty() {
+            lines.push(extra.to_string());
+        }
+        lines.join("\n") + "\n"
+    }
+
+    fn build_main_stub_asm(v3: bool, extra_main_body: &str) -> String {
+        if !v3 {
+            format!(
+                "\t.module main\n\
+                 \t.area CSEG (CODE)\n\
+                 _main:\n\
+                 \tlcall\t_video_init\n\
+                 \tlcall\t_hdmi_rx_poll\n\
+                 {extra_main_body}\
+                 \tret\n\
+                 _video_init:\n\tret\n\
+                 _hdmi_rx_poll:\n\tret\n"
+            )
+        } else {
+            format!(
+                "\t.module main\n\
+                 \t.area HOME (CODE)\n\
+                 _main:\n\
+                 \tmov\tr0,#_video_init\n\
+                 \tmov\tr1,#(_video_init >> 8)\n\
+                 \tmov\tr2,#(_video_init >> 16)\n\
+                 \tlcall\t__sdcc_banked_call\n\
+                 \tmov\tr0,#_hdmi_rx_poll\n\
+                 \tmov\tr1,#(_hdmi_rx_poll >> 8)\n\
+                 \tmov\tr2,#(_hdmi_rx_poll >> 16)\n\
+                 \tlcall\t__sdcc_banked_call\n\
+                 {extra_main_body}\
+                 \tret\n"
+            )
+        }
+    }
+
+    #[test]
+    fn isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("target/test_tmp")
+            .join(format!("check_static_nvs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
         let syms = BTreeMap::new();
+        fs::write(base.join("pfx__main.asm"), build_main_stub_asm(false, "")).unwrap();
+        let base_asm = build_isr_fixture_asm("\tret", "", "irq", "CSEG");
 
         let asm_path = base.join("pfx__isr.asm");
         fs::write(&asm_path, format!("{base_asm}_cfg_hid_cmd:\n\tret\n")).unwrap();
         assert!(check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap() >= 20);
 
         for bad_sym in ["_nvs_do_save", "_nvs_do_reset", "_spi_erase_4k_only"] {
-            let bad_usb = base_asm.replace(
-                "_helper_0:\n\tret",
-                &format!("_helper_0:\n\tlcall\t{bad_sym}\n\tret"),
+            let bad_usb = build_isr_fixture_asm(
+                &format!("\tlcall\t{bad_sym}\n\tret"),
+                &format!("_cfg_hid_cmd:\n\tret\n{bad_sym}:\n\tret"),
+                "irq",
+                "CSEG",
             );
-            fs::write(
-                &asm_path,
-                format!("{bad_usb}_cfg_hid_cmd:\n\tret\n{bad_sym}:\n\tret\n"),
-            )
-            .unwrap();
+            fs::write(&asm_path, bad_usb).unwrap();
             let err = check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap_err();
             assert!(err.to_string().contains("forbidden NVS/4K flash function"));
         }
@@ -1817,6 +2064,164 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
             let err = check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap_err();
             assert!(err.to_string().contains("_cfg_hid_cmd"));
         }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn isr_rejects_non_isr_module_callee() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("target/test_tmp")
+            .join(format!("check_static_non_isr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let syms = BTreeMap::new();
+        fs::write(base.join("pfx__main.asm"), build_main_stub_asm(false, "")).unwrap();
+        fs::write(
+            base.join("pfx__reg_ops.asm"),
+            "\t.module reg_ops\n\t.area CSEG (CODE)\n_xcopy:\n\tret\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("pfx__isr.asm"),
+            build_isr_fixture_asm(
+                "\tlcall\t_xcopy\n\tret",
+                "_cfg_hid_cmd:\n\tret",
+                "irq",
+                "CSEG",
+            ),
+        )
+        .unwrap();
+
+        let err = check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("non-ISR module function '_xcopy'"));
+        assert!(msg.contains("module=reg_ops"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn isr_rejects_shared_helper_with_main_direct_and_banked() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("target/test_tmp")
+            .join(format!("check_static_shared_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let syms = BTreeMap::new();
+        fs::write(
+            base.join("pfx__isr.asm"),
+            build_isr_fixture_asm(
+                "\tlcall\t_tx_cap_pat_xlat\n\tret",
+                "_cfg_hid_cmd:\n\tret\n_tx_cap_pat_xlat:\n\tret",
+                "irq",
+                "CSEG",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            base.join("pfx__main.asm"),
+            build_main_stub_asm(false, "\tlcall\t_tx_cap_pat_xlat\n"),
+        )
+        .unwrap();
+        let err_v2 = check_isr_oseg_and_calls(&base, false, &syms, Some("pfx__")).unwrap_err();
+        assert!(err_v2.to_string().contains(
+            "non-reentrant function(s) reachable from both _usb_isr and _main: _tx_cap_pat_xlat"
+        ));
+
+        let mut v3_syms = BTreeMap::new();
+        v3_syms.insert("_timer0_isr".to_string(), 0x0100u32);
+        v3_syms.insert("_int1_isr".to_string(), 0x0110u32);
+        v3_syms.insert("_fps_lock_irq".to_string(), 0x0120u32);
+
+        fs::write(
+            base.join("pfx__isr.asm"),
+            build_isr_fixture_asm(
+                "\tlcall\t_uvc_want_stream\n\tret",
+                "_cfg_hid_cmd:\n\tret\n_uvc_want_stream:\n\tret\n\
+                 _uvc_stream_start:\n\tlcall\t_uvc_internal\n\tret\n_uvc_internal:\n\tret",
+                "irq",
+                "HOME",
+            ),
+        )
+        .unwrap();
+        fs::write(base.join("pfx__main.asm"), build_main_stub_asm(true, "")).unwrap();
+        fs::write(
+            base.join("pfx__hdmi_rx.asm"),
+            "\t.module hdmi_rx\n\t.area BANK1 (CODE)\n_hdmi_rx_poll:\n\tret\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("pfx__video_v3.asm"),
+            "\t.module video_v3\n\t.area BANK0 (CODE)\n\
+             _video_init:\n\
+             \tmov\tr0,#_uvc_want_stream\n\
+             \tmov\tr1,#(_uvc_want_stream >> 8)\n\
+             \tmov\tr2,#(_uvc_want_stream >> 16)\n\
+             \tlcall\t__sdcc_banked_call\n\
+             \tret\n",
+        )
+        .unwrap();
+        let err_lcall = check_isr_oseg_and_calls(&base, true, &v3_syms, Some("pfx__")).unwrap_err();
+        assert!(err_lcall.to_string().contains(
+            "non-reentrant function(s) reachable from both _usb_isr and _main: _uvc_want_stream"
+        ));
+
+        fs::write(
+            base.join("pfx__video_v3.asm"),
+            "\t.module video_v3\n\t.area BANK0 (CODE)\n\
+             _video_init:\n\
+             \tmov\tr0,#_uvc_want_stream\n\
+             \tmov\tr1,#(_uvc_want_stream >> 8)\n\
+             \tmov\tr2,#(_uvc_want_stream >> 16)\n\
+             \tljmp\t__sdcc_banked_call\n",
+        )
+        .unwrap();
+        let err_ljmp = check_isr_oseg_and_calls(&base, true, &v3_syms, Some("pfx__")).unwrap_err();
+        assert!(err_ljmp.to_string().contains(
+            "non-reentrant function(s) reachable from both _usb_isr and _main: _uvc_want_stream"
+        ));
+
+        fs::write(
+            base.join("pfx__isr.asm"),
+            build_isr_fixture_asm(
+                "\tlcall\t_uvc_internal\n\tret",
+                "_cfg_hid_cmd:\n\tret\n\
+                 _uvc_stream_start:\n\tlcall\t_uvc_internal\n\tret\n_uvc_internal:\n\tret",
+                "irq",
+                "HOME",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            base.join("pfx__video_v3.asm"),
+            "\t.module video_v3\n\t.area BANK0 (CODE)\n\
+             _video_init:\n\
+             \tmov\tr0,#_uvc_stream_start\n\
+             \tmov\tr1,#(_uvc_stream_start >> 8)\n\
+             \tmov\tr2,#(_uvc_stream_start >> 16)\n\
+             \tljmp\t__sdcc_banked_call\n",
+        )
+        .unwrap();
+        assert!(check_isr_oseg_and_calls(&base, true, &v3_syms, Some("pfx__")).unwrap() >= 20);
+
+        fs::write(
+            base.join("pfx__main.asm"),
+            "\t.module main\n\t.area HOME (CODE)\n_main:\n\tlcall\t_video_init\n\tret\n",
+        )
+        .unwrap();
+        let err_floor = check_isr_oseg_and_calls(&base, true, &v3_syms, Some("pfx__")).unwrap_err();
+        assert!(
+            err_floor
+                .to_string()
+                .contains("_main call-graph parse incomplete")
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

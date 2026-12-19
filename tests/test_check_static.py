@@ -190,9 +190,16 @@ class CheckStaticHardeningTests(unittest.TestCase):
         with self.assertRaisesRegex(FwtoolError, r"MS_CAP_FLASH_SAVE"):
             check_static.check_mscf(code_bad, bin_bad, syms_bad, False)
 
-    def test_isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability(self) -> None:
-        base_lines = [
-            "\t.area CSEG (CODE)",
+    @staticmethod
+    def _build_isr_fixture_asm(
+        helper0_body: str = "\tret",
+        extra: str = "",
+        module: str = "irq",
+        area: str = "CSEG",
+    ) -> str:
+        lines = [
+            f"\t.module {module}",
+            f"\t.area {area} (CODE)",
             "_timer0_isr:",
             "\treti",
             "_int1_isr:",
@@ -204,19 +211,59 @@ class CheckStaticHardeningTests(unittest.TestCase):
             "\tlcall\t_cfg_hid_cmd",
         ]
         for idx in range(22):
-            base_lines.append(f"\tlcall\t_helper_{idx}")
-        base_lines.append("\treti")
-        base_lines.append("_dma_read_xdata:\n\tret")
-        for idx in range(22):
-            base_lines.append(f"_helper_{idx}:\n\tret")
-        base_asm = "\n".join(base_lines) + "\n"
+            lines.append(f"\tlcall\t_helper_{idx}")
+        lines.append("\treti")
+        lines.append("_dma_read_xdata:\n\tret")
+        lines.append(f"_helper_0:\n{helper0_body}")
+        for idx in range(1, 22):
+            lines.append(f"_helper_{idx}:\n\tret")
+        if extra:
+            lines.append(extra)
+        return "\n".join(lines) + "\n"
 
-        clean_asm = base_asm + "_cfg_hid_cmd:\n\tret\n"
-        (self._tmp / "t__isr.asm").write_text(clean_asm, encoding="utf-8")
+    @staticmethod
+    def _build_main_stub_asm(v3: bool = False, extra_main_body: str = "") -> str:
+        if not v3:
+            return (
+                "\t.module main\n"
+                "\t.area CSEG (CODE)\n"
+                "_main:\n"
+                "\tlcall\t_video_init\n"
+                "\tlcall\t_hdmi_rx_poll\n"
+                f"{extra_main_body}"
+                "\tret\n"
+                "_video_init:\n\tret\n"
+                "_hdmi_rx_poll:\n\tret\n"
+            )
+        return (
+            "\t.module main\n"
+            "\t.area HOME (CODE)\n"
+            "_main:\n"
+            "\tmov\tr0,#_video_init\n"
+            "\tmov\tr1,#(_video_init >> 8)\n"
+            "\tmov\tr2,#(_video_init >> 16)\n"
+            "\tlcall\t__sdcc_banked_call\n"
+            "\tmov\tr0,#_hdmi_rx_poll\n"
+            "\tmov\tr1,#(_hdmi_rx_poll >> 8)\n"
+            "\tmov\tr2,#(_hdmi_rx_poll >> 16)\n"
+            "\tlcall\t__sdcc_banked_call\n"
+            f"{extra_main_body}"
+            "\tret\n"
+        )
+
+    def test_isr_and_cfg_hid_cmd_reject_nvs_flash_write_reachability(self) -> None:
+        (self._tmp / "t__main.asm").write_text(
+            self._build_main_stub_asm(v3=False), encoding="utf-8"
+        )
+        base_asm = self._build_isr_fixture_asm()
+
+        (self._tmp / "t__isr.asm").write_text(
+            base_asm + "_cfg_hid_cmd:\n\tret\n", encoding="utf-8"
+        )
         self.assertGreaterEqual(check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__"), 20)
 
         for bad_sym in ("_nvs_do_save", "_nvs_do_reset", "_spi_erase_4k_only"):
-            bad_usb = base_asm.replace("_helper_0:\n\tret", f"_helper_0:\n\tlcall\t{bad_sym}\n\tret")
+            bad_usb = self._build_isr_fixture_asm(helper0_body=f"\tlcall\t{bad_sym}\n\tret")
             (self._tmp / "t__isr.asm").write_text(
                 bad_usb + f"_cfg_hid_cmd:\n\tret\n{bad_sym}:\n\tret\n",
                 encoding="utf-8",
@@ -237,6 +284,126 @@ class CheckStaticHardeningTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(FwtoolError, r"forbidden.*_cfg_hid_cmd"):
                 check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__")
+
+    def test_isr_rejects_non_isr_module_callee(self) -> None:
+        (self._tmp / "t__main.asm").write_text(
+            self._build_main_stub_asm(v3=False), encoding="utf-8"
+        )
+        (self._tmp / "t__reg_ops.asm").write_text(
+            "\t.module reg_ops\n\t.area CSEG (CODE)\n_xcopy:\n\tret\n",
+            encoding="utf-8",
+        )
+        (self._tmp / "t__isr.asm").write_text(
+            self._build_isr_fixture_asm(
+                helper0_body="\tlcall\t_xcopy\n\tret",
+                extra="_cfg_hid_cmd:\n\tret",
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(FwtoolError, r"non-ISR module function '_xcopy' \(module=reg_ops\)"):
+            check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__")
+
+    def test_isr_rejects_shared_helper_with_main_direct_and_banked(self) -> None:
+        # 1. V2 direct call from _main to non-allowlisted ISR-module helper.
+        (self._tmp / "t__isr.asm").write_text(
+            self._build_isr_fixture_asm(
+                helper0_body="\tlcall\t_tx_cap_pat_xlat\n\tret",
+                extra="_cfg_hid_cmd:\n\tret\n_tx_cap_pat_xlat:\n\tret",
+            ),
+            encoding="utf-8",
+        )
+        (self._tmp / "t__main.asm").write_text(
+            self._build_main_stub_asm(v3=False, extra_main_body="\tlcall\t_tx_cap_pat_xlat\n"),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(
+            FwtoolError, r"non-reentrant function\(s\) reachable from both _usb_isr and _main: _tx_cap_pat_xlat"
+        ):
+            check_static.check_isr_oseg_and_calls(self._tmp, False, {}, "t__")
+
+        # 2. V3 banked call (lcall __sdcc_banked_call) from BANK0 _video_init to shared helper.
+        v3_syms = {
+            "_timer0_isr": 0x0100,
+            "_int1_isr": 0x0110,
+            "_fps_lock_irq": 0x0120,
+        }
+        (self._tmp / "t__isr.asm").write_text(
+            self._build_isr_fixture_asm(
+                helper0_body="\tlcall\t_uvc_want_stream\n\tret",
+                extra="_cfg_hid_cmd:\n\tret\n_uvc_want_stream:\n\tret\n"
+                "_uvc_stream_start:\n\tlcall\t_uvc_internal\n\tret\n_uvc_internal:\n\tret",
+                area="HOME",
+            ),
+            encoding="utf-8",
+        )
+        (self._tmp / "t__main.asm").write_text(
+            self._build_main_stub_asm(v3=True), encoding="utf-8"
+        )
+        (self._tmp / "t__hdmi_rx.asm").write_text(
+            "\t.module hdmi_rx\n\t.area BANK1 (CODE)\n_hdmi_rx_poll:\n\tret\n",
+            encoding="utf-8",
+        )
+        (self._tmp / "t__video_v3.asm").write_text(
+            "\t.module video_v3\n\t.area BANK0 (CODE)\n"
+            "_video_init:\n"
+            "\tmov\tr0,#_uvc_want_stream\n"
+            "\tmov\tr1,#(_uvc_want_stream >> 8)\n"
+            "\tmov\tr2,#(_uvc_want_stream >> 16)\n"
+            "\tlcall\t__sdcc_banked_call\n"
+            "\tret\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(
+            FwtoolError, r"non-reentrant function\(s\) reachable from both _usb_isr and _main: _uvc_want_stream"
+        ):
+            check_static.check_isr_oseg_and_calls(self._tmp, True, v3_syms, "t__")
+
+        # 3. V3 tail-call banked call (ljmp __sdcc_banked_call) from BANK0 _video_init to shared helper.
+        (self._tmp / "t__video_v3.asm").write_text(
+            "\t.module video_v3\n\t.area BANK0 (CODE)\n"
+            "_video_init:\n"
+            "\tmov\tr0,#_uvc_want_stream\n"
+            "\tmov\tr1,#(_uvc_want_stream >> 8)\n"
+            "\tmov\tr2,#(_uvc_want_stream >> 16)\n"
+            "\tljmp\t__sdcc_banked_call\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(
+            FwtoolError, r"non-reentrant function\(s\) reachable from both _usb_isr and _main: _uvc_want_stream"
+        ):
+            check_static.check_isr_oseg_and_calls(self._tmp, True, v3_syms, "t__")
+
+        # 4. Positive control: boundary primitive _uvc_stream_start stops main_reach traversal
+        # before internal _uvc_internal, so sharing _uvc_stream_start passes cleanly.
+        (self._tmp / "t__isr.asm").write_text(
+            self._build_isr_fixture_asm(
+                helper0_body="\tlcall\t_uvc_internal\n\tret",
+                extra="_cfg_hid_cmd:\n\tret\n"
+                "_uvc_stream_start:\n\tlcall\t_uvc_internal\n\tret\n_uvc_internal:\n\tret",
+                area="HOME",
+            ),
+            encoding="utf-8",
+        )
+        (self._tmp / "t__video_v3.asm").write_text(
+            "\t.module video_v3\n\t.area BANK0 (CODE)\n"
+            "_video_init:\n"
+            "\tmov\tr0,#_uvc_stream_start\n"
+            "\tmov\tr1,#(_uvc_stream_start >> 8)\n"
+            "\tmov\tr2,#(_uvc_stream_start >> 16)\n"
+            "\tljmp\t__sdcc_banked_call\n",
+            encoding="utf-8",
+        )
+        self.assertGreaterEqual(
+            check_static.check_isr_oseg_and_calls(self._tmp, True, v3_syms, "t__"), 20
+        )
+
+        # 5. Main sanity floor rejects incomplete main call graph (missing _hdmi_rx_poll).
+        (self._tmp / "t__main.asm").write_text(
+            "\t.module main\n\t.area HOME (CODE)\n_main:\n\tlcall\t_video_init\n\tret\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(FwtoolError, r"_main call-graph parse incomplete"):
+            check_static.check_isr_oseg_and_calls(self._tmp, True, v3_syms, "t__")
 
 
 if __name__ == "__main__":

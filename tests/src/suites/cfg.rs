@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::fwtool::map::parse_map_symbols_file;
@@ -5378,6 +5379,19 @@ fn encode_nvs_slot(seq: u32, policy: &[u8; 13], mixer: Option<&[u8; 9]>) -> [u8;
     rec
 }
 
+fn encode_nvs_tx_slot(seq: u32, tx9: &[u8; 9]) -> [u8; 32] {
+    let mut rec = [0u8; 32];
+    rec[0] = b'N';
+    rec[1] = b'V';
+    rec[2] = 1;
+    rec[3] = 0x04;
+    rec[4..8].copy_from_slice(&seq.to_le_bytes());
+    rec[8..17].copy_from_slice(tx9);
+    let crc = crc16_ccitt_false(&rec[..30]);
+    rec[30..32].copy_from_slice(&crc.to_le_bytes());
+    rec
+}
+
 fn make_nvs_flash(v3: bool) -> Vec<u8> {
     let mut buf = vec![0xFFu8; 0x4_0000];
     if v3 {
@@ -5491,7 +5505,7 @@ fn check_nvs_save_reload_and_reset(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     exp_saved_body[21] = 2; // rgb_limit=on overrides patched_def_body[21]=1 (off)
     exp_saved_body[22] = 0; // low_latency=auto overrides patched_def_body[22]=1 (genlock)
 
-    let flash0 = make_nvs_flash(ctx.v3);
+    let flash0 = make_flash_with_serial(ctx.v3);
     let mut s1 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -6287,6 +6301,251 @@ fn check_nvs_rollover_and_power_cut(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         numbered,
         [0, 0, 0x03 | mix_bit, 4, 3, 0],
     )?;
+
+    // 4. NVS rollover with TX_CTRL companion record from slot 127 (127 + 2 > 128) +
+    //    power-cut between policy write (0x02 #1) and TX_CTRL companion write (0x02 #2).
+    let mut flash_127 = make_nvs_flash(ctx.v3);
+    for slot in 0..126usize {
+        let mut pol = seed_pol;
+        pol[7] = (40 + (slot % 40)) as u8;
+        let rec = encode_nvs_slot(
+            (slot + 1) as u32,
+            &pol,
+            if ctx.has_mixer { Some(&seed_mix) } else { None },
+        );
+        let ofs = ctx.sec0() + slot * 32;
+        flash_127[ofs..ofs + 32].copy_from_slice(&rec);
+    }
+    let sec0_tx: [u8; 9] = [0x01, 0x22, 0x33, 0x44, 0x04, 0x00, 0x10, 0x02, 0x07];
+    let exp_tx_127 = encode_nvs_tx_slot(127, &sec0_tx);
+    let tx_slot_ofs = ctx.sec0() + 126 * 32;
+    flash_127[tx_slot_ofs..tx_slot_ofs + 32].copy_from_slice(&exp_tx_127);
+
+    let roll_pol2: [u8; 13] = [
+        1,
+        1,
+        1,
+        2,
+        1,
+        u8::from(ctx.has_spdif),
+        1,
+        62,
+        42,
+        58,
+        44,
+        u8::from(ctx.has_aspect),
+        1,
+    ];
+    let roll_mix2: [u8; 9] = [1, 1, 0x70, 0x22, 0, 0x90, 0xB0, 1, 1];
+    let exp_pol_128 = encode_nvs_slot(
+        128,
+        &roll_pol2,
+        if ctx.has_mixer {
+            Some(&roll_mix2)
+        } else {
+            None
+        },
+    );
+    let exp_tx_129 = encode_nvs_tx_slot(129, &sec0_tx);
+
+    let build_tx_roll_script = || {
+        let mut sc = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::wait(60_000),
+        ];
+        sc.extend(hid_cfg_steps(
+            "st_tx_pre",
+            [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        push_policy_sets(&mut sc, numbered, hid_if, &roll_pol2);
+        if ctx.has_mixer {
+            push_mixer_sets(&mut sc, hid_if, &roll_mix2);
+        }
+        sc.extend(hid_cfg_steps(
+            "save_tx_roll",
+            [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc.push(ctx.wait_nvs_idle());
+        sc.extend(hid_cfg_steps(
+            "st_tx_post",
+            [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        sc
+    };
+
+    let res_tx_roll = ctx.run_sim(
+        ctx.code,
+        &flash_127,
+        build_tx_roll_script(),
+        false,
+        false,
+        25_000_000,
+        |_, _| {},
+    )?;
+    assert_nvs_status(
+        &res_tx_roll,
+        "st_tx_pre",
+        numbered,
+        [0, 0, 0x13 | mix_bit, 126, 127, 0],
+    )?;
+    assert_nvs_status(
+        &res_tx_roll,
+        "st_tx_post",
+        numbered,
+        [0, 0, 0x17 | mix_bit, 1, 129, 0],
+    )?;
+    let idx_pp_pol = res_tx_roll
+        .model
+        .flash_log
+        .iter()
+        .position(|(cmd, _)| cmd.first() == Some(&0x02) && flash_op_addr(cmd) == Some(ctx.sec1()))
+        .ok_or_else(|| EmuError::Assertion(format!("{}: missing 0x02 sec1 slot0", ctx.target)))?;
+    let idx_pp_tx = res_tx_roll
+        .model
+        .flash_log
+        .iter()
+        .position(|(cmd, _)| {
+            cmd.first() == Some(&0x02) && flash_op_addr(cmd) == Some(ctx.sec1() + 32)
+        })
+        .ok_or_else(|| EmuError::Assertion(format!("{}: missing 0x02 sec1 slot1", ctx.target)))?;
+    let idx_se_tx_sec0 = res_tx_roll
+        .model
+        .flash_log
+        .iter()
+        .position(|(cmd, _)| cmd.first() == Some(&0x20) && flash_op_addr(cmd) == Some(ctx.sec0()))
+        .ok_or_else(|| {
+            EmuError::Assertion(format!("{}: missing 0x20 sec0 in tx rollover", ctx.target))
+        })?;
+    if !(idx_pp_pol < idx_pp_tx && idx_pp_tx < idx_se_tx_sec0) {
+        return Err(EmuError::Assertion(format!(
+            "{}: bad tx rollover order pol={idx_pp_pol} tx={idx_pp_tx} se={idx_se_tx_sec0}",
+            ctx.target
+        )));
+    }
+    if !res_tx_roll.model.flash[ctx.sec0()..ctx.sec0() + NVS_SEC_LEN]
+        .iter()
+        .all(|&b| b == 0xFF)
+        || res_tx_roll.model.flash[ctx.sec1()..ctx.sec1() + 32] != exp_pol_128
+        || res_tx_roll.model.flash[ctx.sec1() + 32..ctx.sec1() + 64] != exp_tx_129
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: tx companion rollover sec0/sec1 contents mismatch",
+            ctx.target
+        )));
+    }
+
+    let res_tx_cut = ctx.run_sim(
+        ctx.code,
+        &flash_127,
+        build_tx_roll_script(),
+        false,
+        false,
+        25_000_000,
+        |_, m| {
+            m.power_cut_on_spi_op = Some((0x02, 2));
+        },
+    )?;
+    if !res_tx_cut.model.power_cut_triggered {
+        return Err(EmuError::Assertion(format!(
+            "{}: tx companion rollover power-cut did not trigger",
+            ctx.target
+        )));
+    }
+    if res_tx_cut.model.flash[ctx.sec1()..ctx.sec1() + 32] != exp_pol_128
+        || res_tx_cut.model.flash[tx_slot_ofs..tx_slot_ofs + 32] != exp_tx_127
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: tx companion power-cut did not preserve sec1 policy + sec0 tx_ctrl",
+            ctx.target
+        )));
+    }
+
+    let mut s_tx_cut_boot = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(60_000),
+    ];
+    s_tx_cut_boot.extend(hid_cfg_steps(
+        "info_txcut",
+        [0xA0, 0x00, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_tx_cut_boot.extend(hid_cfg_steps(
+        "st_txcut",
+        [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    push_read_live_24(&mut s_tx_cut_boot, "live_txcut", numbered, hid_if);
+    s_tx_cut_boot.extend(hid_cfg_steps(
+        "tx_g0_txcut",
+        [0xA0, 0x0C, 0, 0, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s_tx_cut_boot.extend(hid_cfg_steps(
+        "tx_g1_txcut",
+        [0xA0, 0x0C, 0, 1, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    let res_tx_boot = ctx.run_sim(
+        ctx.code,
+        &res_tx_cut.model.flash,
+        s_tx_cut_boot,
+        true,
+        false,
+        15_000_000,
+        |_, _| {},
+    )?;
+    if hid_cfg_reply(&res_tx_boot, "info_txcut", numbered)?[5] != 4 {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-tx-cut boot did not load FlashNvs",
+            ctx.target
+        )));
+    }
+    assert_nvs_status(
+        &res_tx_boot,
+        "st_txcut",
+        numbered,
+        [0, 0, 0x17 | mix_bit, 0, 128, 0],
+    )?;
+    let live_txcut = read_24b_body(&res_tx_boot, "live_txcut", numbered)?;
+    if live_txcut[..11] != roll_pol2[..11]
+        || live_txcut[19] != roll_pol2[11]
+        || live_txcut[20] != roll_pol2[12]
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-tx-cut boot restored wrong sec1 policy",
+            ctx.target
+        )));
+    }
+    let tx_g0_cut = hid_cfg_reply(&res_tx_boot, "tx_g0_txcut", numbered)?;
+    let tx_g1_cut = hid_cfg_reply(&res_tx_boot, "tx_g1_txcut", numbered)?;
+    if tx_g0_cut[4..7] != [0x22, 0x33, 0x44]
+        || ((tx_g0_cut[3] >> 1) & 0x07) != 0x01
+        || (tx_g1_cut[6] >> 3) != 0x07
+        || (tx_g1_cut[6] & 0x03) != 0x02
+        || tx_g1_cut[5] != 0x10
+        || (tx_g1_cut[3] & 0x04) != 0x04
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: post-tx-cut boot did not recover sec0 tx_ctrl companion: g0={} g1={}",
+            ctx.target,
+            hex_str(tx_g0_cut),
+            hex_str(tx_g1_cut)
+        )));
+    }
     Ok(())
 }
 
@@ -6867,7 +7126,7 @@ fn check_nvs_rgb_limit_and_low_latency_persistence(ctx: &NvsCtx<'_>) -> Result<(
     });
 
     // Boot 1: default MSCF has rgb_limit=0, low_latency=0; set rgb_limit=1 (off) & low_latency=1 (genlock) and save to NVS.
-    let flash0 = make_nvs_flash(ctx.v3);
+    let flash0 = make_flash_with_serial(ctx.v3);
     let mut s1 = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -7509,9 +7768,93 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         s1.push(HostStep::wait(40_000));
     }
 
-    // 5. UVC XU CS 9..16 checks
+    // 5. UVC XU CS 9..16 checks (GET_LEN/INFO/MIN/MAX/RES/DEF/CUR + SET_CUR + OOR STALLs)
+    let mscf_off_xu = find_mscf(ctx.code, ctx.v3)?;
+    let compiled_body_xu = &ctx.code[mscf_off_xu + 22..mscf_off_xu + 46];
+    let exp_xu9_16_def: [u8; 8] = [
+        compiled_body_xu[4],
+        compiled_body_xu[21],
+        compiled_body_xu[22],
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let exp_xu9_16_max: [u8; 8] = [
+        1,
+        2,
+        1,
+        if ctx.has_tx { 0x0F } else { 0x04 },
+        if ctx.v3 && ctx.has_tx { 3 } else { 0 },
+        1,
+        0,
+        2,
+    ];
+    let exp_xu9_16_info: [u8; 8] = [
+        0x03,
+        0x03,
+        0x03,
+        0x03,
+        if ctx.v3 && ctx.has_tx { 0x03 } else { 0x01 },
+        0x03,
+        0x01,
+        0x03,
+    ];
+    for cs in 9..=16u8 {
+        s1.push(HostStep::control_in(
+            format!("xu{cs}_len"),
+            uvc_get(0x85, cs, UVC_XU_ENTITY, 0, 2, 0),
+        ));
+        s1.push(HostStep::control_in(
+            format!("xu{cs}_info"),
+            uvc_get(0x86, cs, UVC_XU_ENTITY, 0, 1, 0),
+        ));
+        if cs == 15 {
+            s1.push(HostStep::control_in(
+                "xu15_cur",
+                uvc_get(0x81, 15, UVC_XU_ENTITY, 0, 8, 0),
+            ));
+            for (rname, req) in [
+                ("xu15_min_stall", 0x82u8),
+                ("xu15_max_stall", 0x83),
+                ("xu15_res_stall", 0x84),
+                ("xu15_def_stall", 0x87),
+            ] {
+                s1.push(HostStep::control_in(
+                    rname,
+                    uvc_get(req, 15, UVC_XU_ENTITY, 0, 1, 0),
+                ));
+                s1.push(HostStep::control_in(
+                    format!("{rname}_err"),
+                    uvc_get(0x81, 0x02, 0, 0, 1, 0),
+                ));
+            }
+        } else {
+            s1.push(HostStep::control_in(
+                format!("xu{cs}_min"),
+                uvc_get(0x82, cs, UVC_XU_ENTITY, 0, 1, 0),
+            ));
+            s1.push(HostStep::control_in(
+                format!("xu{cs}_max"),
+                uvc_get(0x83, cs, UVC_XU_ENTITY, 0, 1, 0),
+            ));
+            s1.push(HostStep::control_in(
+                format!("xu{cs}_res"),
+                uvc_get(0x84, cs, UVC_XU_ENTITY, 0, 1, 0),
+            ));
+            s1.push(HostStep::control_in(
+                format!("xu{cs}_def"),
+                uvc_get(0x87, cs, UVC_XU_ENTITY, 0, 1, 0),
+            ));
+            s1.push(HostStep::control_in(
+                format!("xu{cs}_cur0"),
+                uvc_get(0x81, cs, UVC_XU_ENTITY, 0, 1, 0),
+            ));
+        }
+    }
+
     s1.extend([
-        HostStep::control_in("xu9_len", uvc_get(0x85, 9, UVC_XU_ENTITY, 0, 2, 0)),
         uvc_set_step("xu9_set", 9, UVC_XU_ENTITY, 0, &[1]),
         HostStep::control_in("xu9_cur", uvc_get(0x81, 9, UVC_XU_ENTITY, 0, 1, 0)),
         uvc_set_step("xu10_set", 10, UVC_XU_ENTITY, 0, &[2]),
@@ -7526,20 +7869,51 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             &[if ctx.has_tx { 0x05 } else { 0x04 }],
         ),
         HostStep::control_in("xu12_cur", uvc_get(0x81, 12, UVC_XU_ENTITY, 0, 1, 0)),
-        HostStep::control_in("xu13_info", uvc_get(0x86, 13, UVC_XU_ENTITY, 0, 1, 0)),
+    ]);
+    if ctx.v3 && ctx.has_tx {
+        s1.extend([
+            uvc_set_step("xu13_set2", 13, UVC_XU_ENTITY, 0, &[2]),
+            HostStep::control_in("xu13_cur2", uvc_get(0x81, 13, UVC_XU_ENTITY, 0, 1, 0)),
+            uvc_set_step("xu13_set0", 13, UVC_XU_ENTITY, 0, &[0]),
+            HostStep::control_in("xu13_cur0b", uvc_get(0x81, 13, UVC_XU_ENTITY, 0, 1, 0)),
+        ]);
+    }
+    s1.extend([
         uvc_set_step("xu14_set1", 14, UVC_XU_ENTITY, 0, &[1]),
         HostStep::wait(40_000),
         HostStep::snapshot("snap_freeze1"),
         uvc_set_step("xu14_set0", 14, UVC_XU_ENTITY, 0, &[0]),
         HostStep::wait(40_000),
         HostStep::snapshot("snap_freeze0"),
-        HostStep::control_in("xu15_len", uvc_get(0x85, 15, UVC_XU_ENTITY, 0, 2, 0)),
-        HostStep::control_in("xu15_info", uvc_get(0x86, 15, UVC_XU_ENTITY, 0, 1, 0)),
-        HostStep::control_in("xu15_cur", uvc_get(0x81, 15, UVC_XU_ENTITY, 0, 8, 0)),
-        uvc_set_step("xu15_ro_stall", 15, UVC_XU_ENTITY, 0, &[0]),
-        HostStep::control_in("xu16_len", uvc_get(0x85, 16, UVC_XU_ENTITY, 0, 2, 0)),
-        HostStep::control_in("xu16_cur0", uvc_get(0x81, 16, UVC_XU_ENTITY, 0, 1, 0)),
     ]);
+
+    let oor_cs9_16: [(u8, u8, u8); 8] = [
+        (9, 2, 0x04),
+        (10, 3, 0x04),
+        (11, 2, 0x04),
+        (12, if ctx.has_tx { 0x10 } else { 0x05 }, 0x04),
+        (
+            13,
+            if ctx.v3 && ctx.has_tx { 4 } else { 1 },
+            if ctx.v3 && ctx.has_tx { 0x04 } else { 0x07 },
+        ),
+        (14, 2, 0x04),
+        (15, 0, 0x07),
+        (16, 3, 0x04),
+    ];
+    for &(cs, bad_v, _) in &oor_cs9_16 {
+        s1.push(uvc_set_step(
+            format!("oor_xu{cs}"),
+            cs,
+            UVC_XU_ENTITY,
+            0,
+            &[bad_v],
+        ));
+        s1.push(HostStep::control_in(
+            format!("err_oor_xu{cs}"),
+            uvc_get(0x81, 0x02, 0, 0, 1, 0),
+        ));
+    }
 
     // 6. Set cap_pattern=0x07 (checker) + active transient blank & avmute, then save via XU CS 16!
     s1.extend(hid_cfg_steps(
@@ -7710,21 +8084,70 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         )));
     }
 
-    // Verify UVC XU CS 9..16
-    if res1.first_bytes("xu9_len")? != [1, 0]
-        || res1.first_bytes("xu9_cur")? != [1]
+    // Verify UVC XU CS 9..16 metadata, SET_CUR, and OOR STALLs
+    for (idx, cs) in (9..=16u8).enumerate() {
+        let want_len = if cs == 15 { [8u8, 0] } else { [1, 0] };
+        if res1.first_bytes(&format!("xu{cs}_len"))? != want_len
+            || res1.first_bytes(&format!("xu{cs}_info"))? != [exp_xu9_16_info[idx]]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: XU CS {cs} GET_LEN/GET_INFO mismatch",
+                ctx.target
+            )));
+        }
+        if cs == 15 {
+            for rname in [
+                "xu15_min_stall",
+                "xu15_max_stall",
+                "xu15_res_stall",
+                "xu15_def_stall",
+            ] {
+                if res1.first(rname)?.outcome != StepOutcome::Stall
+                    || res1.first_bytes(&format!("{rname}_err"))? != [0x07]
+                {
+                    return Err(EmuError::Assertion(format!(
+                        "{}: {rname} did not STALL/0x07",
+                        ctx.target
+                    )));
+                }
+            }
+        } else {
+            let exp_cur0 = match cs {
+                13 if ctx.v3 && ctx.has_tx => 1,
+                16 => 0x04,
+                _ => exp_xu9_16_def[idx],
+            };
+            if res1.first_bytes(&format!("xu{cs}_min"))? != [0x00]
+                || res1.first_bytes(&format!("xu{cs}_max"))? != [exp_xu9_16_max[idx]]
+                || res1.first_bytes(&format!("xu{cs}_res"))? != [0x01]
+                || res1.first_bytes(&format!("xu{cs}_def"))? != [exp_xu9_16_def[idx]]
+                || res1.first_bytes(&format!("xu{cs}_cur0"))? != [exp_cur0]
+            {
+                return Err(EmuError::Assertion(format!(
+                    "{}: XU CS {cs} GET_MIN/MAX/RES/DEF/CUR mismatch",
+                    ctx.target
+                )));
+            }
+        }
+    }
+    if res1.first_bytes("xu9_cur")? != [1]
         || res1.first_bytes("xu10_cur")? != [2]
         || res1.first_bytes("xu11_cur")? != [1]
         || res1.first_bytes("xu12_cur")? != [if ctx.has_tx { 0x05 } else { 0x04 }]
-        || res1.first_bytes("xu13_info")? != [if ctx.v3 && ctx.has_tx { 0x03 } else { 0x01 }]
         || (res1.snapshot("snap_freeze1")?.x[0xF582] & 0x08) == 0
         || (res1.snapshot("snap_freeze0")?.x[0xF582] & 0x08) != 0
-        || res1.first_bytes("xu15_len")? != [8, 0]
-        || res1.first_bytes("xu15_info")? != [0x01]
-        || res1.first_bytes("xu16_len")? != [1, 0]
     {
         return Err(EmuError::Assertion(format!(
-            "{}: UVC XU CS 9..16 verification failed",
+            "{}: UVC XU CS 9..16 SET_CUR verification failed",
+            ctx.target
+        )));
+    }
+    if ctx.v3
+        && ctx.has_tx
+        && (res1.first_bytes("xu13_cur2")? != [2] || res1.first_bytes("xu13_cur0b")? != [0])
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: ms2131s XU CS 13 SET_CUR/GET_CUR failed",
             ctx.target
         )));
     }
@@ -7736,11 +8159,15 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             hex_str(xu15)
         )));
     }
-    if res1.first("xu15_ro_stall")?.outcome != StepOutcome::Stall {
-        return Err(EmuError::Assertion(format!(
-            "{}: XU CS 15 SET_CUR did not STALL",
-            ctx.target
-        )));
+    for &(cs, _, exp_err) in &oor_cs9_16 {
+        if res1.first(&format!("oor_xu{cs}"))?.outcome != StepOutcome::Stall
+            || res1.first_bytes(&format!("err_oor_xu{cs}"))? != [exp_err]
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: oor_xu{cs} did not STALL/0x{exp_err:02X}",
+                ctx.target
+            )));
+        }
     }
 
     // Verify Companion NVS TX_SAVED bit (0x10)
@@ -7813,6 +8240,125 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     Ok(())
 }
 
+fn check_tx_cap_privacy_across_lock(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
+    let numbered = ctx.v3;
+    let hid_if = ctx.hid_if;
+    let reg_vmute = if ctx.v3 { 0xFCB9 } else { 0xF6E9 };
+    let reg_tpat = if ctx.v3 { 0xFCBA } else { 0xF6EA };
+    let sig_addr = sym_u16(ctx.syms, "_signal_present")?;
+    let rx_st_addr = sym_u16(ctx.syms, "_rx_state")?;
+    let avm_addr = sym_u16(ctx.syms, "_av_muted")?;
+    let vrun_addr = sym_u16(ctx.syms, "_video_running")?;
+    let slive_addr = sym_u16(ctx.syms, "_stream_live")?;
+    let tx_dirty_addr = sym_u16(ctx.syms, "_tx_ctrl_dirty")?;
+
+    let leak_seen = Arc::new(AtomicBool::new(false));
+    let leak_flag = Arc::clone(&leak_seen);
+    let wait_locked_unmuted = WaitCond::new(move |c, _m| {
+        if (c.x[reg_vmute] & 0x01) == 0 || (c.x[reg_tpat] & 0x1F) != 0x07 {
+            leak_flag.store(true, Ordering::Relaxed);
+        }
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[avm_addr] == 0
+    });
+
+    let flash0 = make_flash_with_serial(ctx.v3);
+    let mut s = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(40_000),
+        uvc_set_step("c_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166_666, 0)),
+        HostStep::ep7_in(400_000),
+        HostStep::hdmi_wait_cond(
+            "priv_live_nosig",
+            WaitCond::new(move |c, _m| c.x[vrun_addr] == 1 && c.x[slive_addr] == 1),
+            1_000_000,
+        ),
+    ];
+    s.extend(hid_cfg_steps(
+        "priv_pat_chk",
+        [0xA0, 0x0C, 1, 10, 0x07, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s.extend(hid_cfg_steps(
+        "priv_arm_blank",
+        [0xA0, 0x0C, 2, 0x20, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s.push(HostStep::hdmi_wait_cond(
+        "priv_armed",
+        WaitCond::new(move |c, _m| {
+            c.x[tx_dirty_addr] == 0
+                && (c.x[reg_vmute] & 0x01) == 1
+                && (c.x[reg_tpat] & 0x1F) == 0x07
+        }),
+        1_500_000,
+    ));
+    s.push(HostStep::snapshot("cap_priv_nosig"));
+    s.push(HostStep::hdmi_mode("1080p60_rgb", false));
+    s.push(HostStep::hdmi_wait_cond(
+        "priv_lock_unmute",
+        wait_locked_unmuted,
+        3_500_000,
+    ));
+    s.push(HostStep::wait(80_000));
+    s.push(HostStep::snapshot("cap_priv_locked"));
+    s.extend(hid_cfg_steps(
+        "priv_disarm",
+        [0xA0, 0x0C, 2, 0x00, 0, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s.push(HostStep::hdmi_wait_cond(
+        "priv_unblanked",
+        WaitCond::new(move |c, _m| c.x[tx_dirty_addr] == 0 && (c.x[reg_vmute] & 0x01) == 0),
+        1_000_000,
+    ));
+    s.push(HostStep::snapshot("cap_priv_unblanked"));
+
+    let res = ctx.run_sim(ctx.code, &flash0, s, false, false, 20_000_000, |_, _| {})?;
+    let x_ns = &res.snapshot("cap_priv_nosig")?.x;
+    if (x_ns[reg_vmute] & 0x01) != 1 || (x_ns[reg_tpat] & 0x1F) != 0x07 {
+        return Err(EmuError::Assertion(format!(
+            "{}: cap privacy not armed during NO SIGNAL vmute=0x{:02X} tpat=0x{:02X}",
+            ctx.target, x_ns[reg_vmute], x_ns[reg_tpat]
+        )));
+    }
+    if leak_seen.load(Ordering::Relaxed) {
+        return Err(EmuError::Assertion(format!(
+            "{}: capture privacy unblank/pattern leak across NO SIGNAL -> HDMI lock",
+            ctx.target
+        )));
+    }
+    let x_lk = &res.snapshot("cap_priv_locked")?.x;
+    if x_lk[sig_addr] != 1
+        || x_lk[rx_st_addr] != 4
+        || x_lk[avm_addr] != 0
+        || (x_lk[reg_vmute] & 0x01) != 1
+        || (x_lk[reg_tpat] & 0x1F) != 0x07
+    {
+        return Err(EmuError::Assertion(format!(
+            "{}: cap privacy failed after unmute_ticks>=5 sig={} rx={} avm={} vmute=0x{:02X} tpat=0x{:02X}",
+            ctx.target,
+            x_lk[sig_addr],
+            x_lk[rx_st_addr],
+            x_lk[avm_addr],
+            x_lk[reg_vmute],
+            x_lk[reg_tpat]
+        )));
+    }
+    let x_ub = &res.snapshot("cap_priv_unblanked")?.x;
+    if (x_ub[reg_vmute] & 0x01) != 0 {
+        return Err(EmuError::Assertion(format!(
+            "{}: cap privacy did not unmute after disarm vmute=0x{:02X}",
+            ctx.target, x_ub[reg_vmute]
+        )));
+    }
+    Ok(())
+}
+
 fn check_spi_nvs_persistence(
     code: &[u8],
     patched_code: &[u8],
@@ -7851,6 +8397,7 @@ fn check_spi_nvs_persistence(
         check_nvs_codec_busy(&ctx)?;
     }
     check_nvs_recovery_and_security(&ctx)?;
+    check_tx_cap_privacy_across_lock(&ctx)?;
     check_wave2_tx_ctrl_and_xu_9_16(&ctx)?;
     Ok(())
 }

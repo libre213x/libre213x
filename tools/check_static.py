@@ -105,6 +105,78 @@ FORBIDDEN_CFG_HID_SPI_CALLS: tuple[str, ...] = (
     "_nvs_poll",
 )
 
+ISR_BASE_MODULES: frozenset[str] = frozenset((
+    "irq",
+    "sfr_win",
+    "spi",
+    "dwc3",
+    "usb",
+    "usb_desc",
+    "cfg_blob",
+    "cfg",
+    "hid",
+    "uvc",
+    "uac",
+))
+ISR_V3_EXTRA_MODULES: frozenset[str] = frozenset(("testgen_isr", "testgen_isr_asm"))
+
+# Audited EA=0 / boot / teardown / SPI-mutex boundary primitives where main-loop
+# traversal stops instead of descending into internal ISR-module helpers.
+# Non-reentrant helpers such as _cfg_init, _tx_cap_pat_xlat, _uvc_want_stream,
+# and all reg_ops functions must NEVER be added here.
+MAIN_ISR_BOUNDARY_CALLS: frozenset[str] = frozenset((
+    "_cfg_reload_defaults",
+    "_cfg_reset_ram_live",
+    "_cfg_tx_ctrl_load_defaults",
+    "_cfg_mixer_load_defaults",
+    "_dwc3_init",
+    "_dwc3_disconnect",
+    "_dwc3_read32",
+    "_dwc3_write32",
+    "_dwc3_dctl_clr",
+    "_dwc3_disable_all_eps",
+    "_dwc3_audio_in_disable",
+    "_dwc3_video_in_disable",
+    "_dwc3_hid_in_disable",
+    "_dwc3_audio_in_start",
+    "_dwc3_audio_in_enable",
+    "_hid_init",
+    "_hid_reset_xfer",
+    "_testgen_isr_reset",
+    "_uac_on_reset",
+    "_uvc_init",
+    "_uvc_on_reset",
+    "_vs_load_defaults",
+    "_uvc_stream_start",
+    "_uvc_stream_stop_ep7",
+    "_uvc_stream_arm_hw",
+    "_spi_init",
+    "_spi_ensure_ready",
+    "_spi_set_addr24",
+    "_spi_xfer_byte",
+    "_spi_cmd_addr",
+    "_spi_erase_cmd_wait",
+    "_spi_read_cur",
+    "_spi_write_cur",
+    "_spi_erase_fw_region",
+    "_spi_flash_size_bytes",
+))
+
+BANKED_BRANCH_STOP_OPS: frozenset[str] = frozenset((
+    "sjmp",
+    "jc",
+    "jnc",
+    "jz",
+    "jnz",
+    "jb",
+    "jnb",
+    "jbc",
+    "cjne",
+    "djnz",
+    "ret",
+    "reti",
+))
+
 EXPECTED_VECTORS: tuple[tuple[int, str], ...] = (
     (0x0003, "_usb_isr"),
     (0x000B, "_timer0_isr"),
@@ -670,7 +742,7 @@ def _parse_label_symbol(line: str) -> str | None:
 
 def _parse_call_target(line: str) -> str | None:
     parts = line.split()
-    if len(parts) < 2 or parts[0] not in ("lcall", "ljmp", "acall", "ajmp"):
+    if len(parts) < 2 or parts[0].lower() not in ("lcall", "ljmp", "acall", "ajmp"):
         return None
     arg = parts[1]
     end = 0
@@ -680,6 +752,34 @@ def _parse_call_target(line: str) -> str | None:
     if len(sym) >= 2 and sym.startswith("_"):
         return sym
     return None
+
+
+def _parse_banked_target_load(line: str) -> str | None:
+    parts = line.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "mov":
+        return None
+    compact = "".join(parts[1].split())
+    if not compact.lower().startswith("r0,#"):
+        return None
+    sym = compact[4:]
+    if len(sym) >= 2 and sym.startswith("_") and all(ch in IDENT_CHARS for ch in sym):
+        return sym
+    return None
+
+
+def _line_touches_r0(line: str) -> bool:
+    n = len(line)
+    i = 0
+    while i < n:
+        if line[i] in IDENT_CHARS:
+            start = i
+            while i < n and line[i] in IDENT_CHARS:
+                i += 1
+            if line[start:i].lower() in ("r0", "ar0"):
+                return True
+        else:
+            i += 1
+    return False
 
 
 def check_isr_oseg_and_calls(
@@ -701,23 +801,32 @@ def check_isr_oseg_and_calls(
     fn_calls: dict[str, set[str]] = {}
     fn_oseg_refs: dict[str, set[str]] = {}
     fn_area: dict[str, str] = {}
+    fn_module: dict[str, str] = {}
 
     for text in asm_texts:
         in_oseg = False
+        cur_module: str | None = None
         cur_area: str | None = None
         cur_fn: str | None = None
+        last_banked_sym: str | None = None
         for raw_line in text.splitlines():
             line = raw_line.split(";", 1)[0].strip()
             if not line:
                 continue
-            if line.startswith(".area"):
-                after = line[5:]
-                parts = after.split()
-                area_tok = parts[0] if parts else ""
+            parts = line.split()
+            directive = parts[0]
+            if directive == ".module":
+                if len(parts) >= 2:
+                    cur_module = parts[1]
+                last_banked_sym = None
+                continue
+            if directive == ".area":
+                area_tok = parts[1] if len(parts) >= 2 else ""
                 area_name = area_tok.split("(", 1)[0]
                 in_oseg = area_name == "OSEG"
                 cur_area = area_name if area_name in CODE_AREAS else None
                 cur_fn = None
+                last_banked_sym = None
                 continue
             if in_oseg:
                 lbl = _parse_label_symbol(line)
@@ -729,14 +838,32 @@ def check_isr_oseg_and_calls(
             lbl = _parse_label_symbol(line)
             if lbl is not None:
                 fn_area[lbl] = cur_area
+                if cur_module is not None:
+                    fn_module[lbl] = cur_module
                 fn_calls.setdefault(lbl, set())
                 fn_oseg_refs.setdefault(lbl, set())
                 cur_fn = lbl
+                last_banked_sym = None
+                continue
+            if line.endswith(":"):
+                last_banked_sym = None
                 continue
             if cur_fn is not None:
-                callee = _parse_call_target(line)
-                if callee is not None:
-                    fn_calls.setdefault(cur_fn, set()).add(callee)
+                op = parts[0].lower()
+                if op in ("lcall", "ljmp", "acall", "ajmp"):
+                    callee = _parse_call_target(line)
+                    if op in ("lcall", "ljmp") and callee == "__sdcc_banked_call":
+                        target = last_banked_sym if last_banked_sym is not None else "__sdcc_banked_call"
+                        fn_calls.setdefault(cur_fn, set()).add(target)
+                    elif callee is not None:
+                        fn_calls.setdefault(cur_fn, set()).add(callee)
+                    last_banked_sym = None
+                else:
+                    banked_sym = _parse_banked_target_load(line)
+                    if banked_sym is not None:
+                        last_banked_sym = banked_sym
+                    elif op in BANKED_BRANCH_STOP_OPS or _line_touches_r0(line):
+                        last_banked_sym = None
 
     if oseg_syms:
         for text in asm_texts:
@@ -746,10 +873,9 @@ def check_isr_oseg_and_calls(
                 line = raw_line.split(";", 1)[0].strip()
                 if not line:
                     continue
-                if line.startswith(".area"):
-                    after = line[5:]
-                    parts = after.split()
-                    area_tok = parts[0] if parts else ""
+                parts = line.split()
+                if parts[0] == ".area":
+                    area_tok = parts[1] if len(parts) >= 2 else ""
                     area_name = area_tok.split("(", 1)[0]
                     in_code = area_name in CODE_AREAS
                     cur_fn = None
@@ -788,7 +914,11 @@ def check_isr_oseg_and_calls(
                 f"ISR {simple_isr} uses OSEG: {sorted(fn_oseg_refs[simple_isr])}"
             )
         if v3 and syms.get(simple_isr, 0xFFFF) >= 0x8000:
-            raise FwtoolError(f"ISR {simple_isr} at 0x{syms[simple_isr]:X} not in HOME")
+            raise FwtoolError(
+                f"ISR {simple_isr} at 0x{syms.get(simple_isr, 0xFFFF):X} not in HOME"
+            )
+
+    allowed_isr_modules = ISR_BASE_MODULES | (ISR_V3_EXTRA_MODULES if v3 else frozenset())
 
     visited: set[str] = set()
     stack = ["_usb_isr"]
@@ -801,6 +931,12 @@ def check_isr_oseg_and_calls(
             raise FwtoolError(f"SDCC runtime helper '{fn_name}' reachable from _usb_isr")
         if fn_name in FORBIDDEN_USB_ISR_NVS_CALLS:
             raise FwtoolError(f"forbidden NVS/4K flash function '{fn_name}' reachable from _usb_isr")
+        mod = fn_module.get(fn_name)
+        if mod is None or mod not in allowed_isr_modules:
+            raise FwtoolError(
+                f"non-ISR module function '{fn_name}' (module={mod or 'unknown'}) "
+                "reachable from _usb_isr"
+            )
         if fn_oseg_refs.get(fn_name):
             raise FwtoolError(
                 f"OSEG symbol(s) {sorted(fn_oseg_refs[fn_name])} used by '{fn_name}' "
@@ -820,6 +956,34 @@ def check_isr_oseg_and_calls(
 
     if len(visited) < 20 or "_dma_read_xdata" not in visited or "_cfg_hid_cmd" not in visited:
         raise FwtoolError(f"_usb_isr call-graph parse incomplete: {len(visited)} fns")
+
+    main_reach: set[str] = set()
+    main_stack = ["_main"]
+    while main_stack:
+        fn_name = main_stack.pop()
+        if fn_name in main_reach:
+            continue
+        main_reach.add(fn_name)
+        if fn_name in MAIN_ISR_BOUNDARY_CALLS:
+            continue
+        for callee in sorted(fn_calls.get(fn_name, ())):
+            if callee not in main_reach:
+                main_stack.append(callee)
+
+    if (
+        "_main" not in fn_calls
+        or "_main" not in main_reach
+        or "_video_init" not in main_reach
+        or "_hdmi_rx_poll" not in main_reach
+    ):
+        raise FwtoolError(f"_main call-graph parse incomplete: {len(main_reach)} fns")
+
+    shared_non_boundary = sorted((visited & main_reach) - MAIN_ISR_BOUNDARY_CALLS)
+    if shared_non_boundary:
+        raise FwtoolError(
+            "non-reentrant function(s) reachable from both _usb_isr and _main: "
+            + ", ".join(shared_non_boundary)
+        )
 
     cfg_visited: set[str] = set()
     cfg_stack = ["_cfg_hid_cmd"]

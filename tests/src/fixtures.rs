@@ -742,6 +742,19 @@ pub fn hdmi_mode(name: &str) -> Option<HdmiModeSpec> {
                 (0xE160, 0x00061C10),
             ],
         ),
+        "1080p50_rgb" => hdmi_mode("1080p60_rgb")?.with_overrides(
+            true,
+            &[
+                (0xE148, 0x1AAA0000),
+                (0xE14C, 0x0A500000),
+                (0xE160, 0x00075300),
+                (0xE184, 0x02D00780),
+                (0xE188, 0x002C0210),
+                (0xE198, 0x02D00780),
+                (0xE19C, 0x002C0210),
+                (0xE3A4, 0x1F08A800),
+            ],
+        ),
         "1600x1200p60_rgb" => HdmiModeSpec {
             src_detect: 0x01,
             avi_rcv: true,
