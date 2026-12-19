@@ -1020,7 +1020,7 @@ fn check_hid_0xa0_and_recovery(
         (6, 2),
         (7, 101),
         (10, 255),
-        (19, 2),
+        (19, 3),
         (20, 2),
         (21, 3),
         (22, 2),
@@ -2318,7 +2318,16 @@ fn check_uvc_xu(
 
     let mscf_off = find_mscf(code, v3)?;
     let compiled_body = &code[mscf_off + 22..mscf_off + 46];
-    let exp_max: [u8; 8] = [1, 3, 1, 4, u8::from(has_spdif), 1, u8::from(has_aspect), 1];
+    let exp_max: [u8; 8] = [
+        1,
+        3,
+        1,
+        4,
+        u8::from(has_spdif),
+        1,
+        2 * u8::from(has_aspect),
+        1,
+    ];
     let mut exp_def = [0u8; 8];
     for (i, &k) in UVC_XU_KEY_OFS.iter().enumerate() {
         exp_def[i] = if (k == 5 && !has_spdif) || (k == 19 && !has_aspect) {
@@ -2555,7 +2564,7 @@ fn check_uvc_xu(
         (4, 5),
         (5, 2),
         (6, 2),
-        (7, 2),
+        (7, 3),
         (8, 2),
     ] {
         script.push(uvc_set_step(
@@ -3004,6 +3013,23 @@ fn check_v2_aspect_ratio(
     script.push(HostStep::wait(80_000));
     script.push(HostStep::snapshot("after_raw_off"));
 
+    // native (aspect_mode = 2): the 480p source 1:1 in the top-left corner of the 1080p frame.
+    script.extend(hid_cfg_steps(
+        "native_on",
+        [0xA0, 0x03, 19, 2, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("native_480"));
+    script.extend(hid_cfg_steps(
+        "native_back1",
+        [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond(
         "unplug_cb",
@@ -3027,6 +3053,23 @@ fn check_v2_aspect_ratio(
         2_500_000,
     ));
     script.push(HostStep::snapshot("letterbox_1080_1600"));
+
+    // native: a 1080p source in a 1600x1200 frame keeps 1600 columns and its 1080 lines, top-left.
+    script.extend(hid_cfg_steps(
+        "native_on2",
+        [0xA0, 0x03, 19, 2, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
+    script.push(HostStep::snapshot("native_1080_1600"));
+    script.extend(hid_cfg_steps(
+        "native_back2",
+        [0xA0, 0x03, 19, 1, 0, 0, 0, 0],
+        false,
+        4,
+    ));
+    script.push(HostStep::wait(80_000));
 
     script.push(HostStep::hdmi_unplug());
     script.push(HostStep::hdmi_wait_cond(
@@ -3104,6 +3147,33 @@ fn check_v2_aspect_ratio(
     assert_otg("letterbox_1080_1600", full_1600, letter_1600, (1600, 900))?;
     assert_otg("ilace_1080i_1080p", full_1080, full_1080, (1920, 1080))?;
     assert_otg("ilace_1080i_1600", full_1600, letter_1600, (1600, 900))?;
+    assert_otg(
+        "native_480",
+        full_1080,
+        (96, 96 + 640, 20, 20 + 480),
+        (640, 480),
+    )?;
+    assert_otg(
+        "native_1080_1600",
+        full_1600,
+        (248, 248 + 1600, 20, 20 + 1080),
+        (1600, 1080),
+    )?;
+
+    // native is 1:1: Stage-A window equals the source, no decimation, both Q12 ratios unity.
+    let xn = &res.snapshot("native_480")?.x[..];
+    let native_regs = (
+        r16(xn, 0xF606),
+        r16(xn, 0xF60E),
+        r16(xn, 0xF65B),
+        r16(xn, 0xF65D),
+        xn[0xF601] & 0x3F,
+    );
+    if native_regs != (640, 480, 0x1000, 0x1000, 0x04) {
+        return Err(EmuError::Assertion(format!(
+            "{target}: native 480p scaler (OUT_W, OUT_H, HSCALE, VSCALE, HDECIM)={native_regs:?}, want (640, 480, 0x1000, 0x1000, 0x04)"
+        )));
+    }
 
     // Verify interlaced field-height fix: REG_SCALER_IN_H (0xF60C) is 540 for 1080i
     // while frame height (1080) was preserved for scaler_compute_aspect() above.
@@ -5039,7 +5109,8 @@ fn check_uvc_pu_backlight_aspect(
     let blank_flash = vec![0xFFu8; if v3 { 0x2_0000 } else { 0x1_0000 }];
     let (set_ok1_setup, set_ok1_data) = uvc_set(0x01, 2, 0, &1u16.to_le_bytes(), 0);
     let (set_ok0_setup, set_ok0_data) = uvc_set(0x01, 2, 0, &0u16.to_le_bytes(), 0);
-    let (set_bad2_setup, set_bad2_data) = uvc_set(0x01, 2, 0, &2u16.to_le_bytes(), 0);
+    let (set_ok2_setup, set_ok2_data) = uvc_set(0x01, 2, 0, &2u16.to_le_bytes(), 0);
+    let (set_bad3_setup, set_bad3_data) = uvc_set(0x01, 2, 0, &3u16.to_le_bytes(), 0);
 
     let script = vec![
         HostStep::control_in("cfg", gd(2, 0, 2048, 0)),
@@ -5058,8 +5129,12 @@ fn check_uvc_pu_backlight_aspect(
         HostStep::control_out("pu_set0", set_ok0_setup, set_ok0_data.clone()),
         HostStep::control_in("pu_cur_back0", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
         HostStep::snapshot("after_set0"),
-        HostStep::control_out("pu_set_bad2", set_bad2_setup, set_bad2_data),
-        HostStep::control_in("vc_err_bad2", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
+        HostStep::control_out("pu_set2", set_ok2_setup, set_ok2_data),
+        HostStep::control_in("pu_cur2", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+        HostStep::snapshot("after_set2"),
+        HostStep::control_out("pu_set0b", set_ok0_setup, set_ok0_data.clone()),
+        HostStep::control_out("pu_set_bad3", set_bad3_setup, set_bad3_data),
+        HostStep::control_in("vc_err_bad3", uvc_get(0x81, 0x02, 0, 0, 1, 0)),
     ];
     let res = run_emu(code, &blank_flash, script, v3, 4, 0xFF, 8_000_000)?;
 
@@ -5092,7 +5167,7 @@ fn check_uvc_pu_backlight_aspect(
 
     if res.first_bytes("pu_info")? != [0x03]
         || r16(res.first_bytes("pu_min")?, 0) != 0
-        || r16(res.first_bytes("pu_max")?, 0) != 1
+        || r16(res.first_bytes("pu_max")?, 0) != 2
         || r16(res.first_bytes("pu_res")?, 0) != 1
         || r16(res.first_bytes("pu_def")?, 0) != 0
         || r16(res.first_bytes("pu_cur0")?, 0) != 0
@@ -5102,8 +5177,12 @@ fn check_uvc_pu_backlight_aspect(
         || !res.first("pu_set0")?.outcome.is_ok()
         || r16(res.first_bytes("pu_cur_back0")?, 0) != 0
         || res.snapshot("after_set0")?.x[cfg_live_addr + 19] != 0
-        || !res.first("pu_set_bad2")?.outcome.is_stall()
-        || res.first_bytes("vc_err_bad2")? != [0x04]
+        || !res.first("pu_set2")?.outcome.is_ok()
+        || r16(res.first_bytes("pu_cur2")?, 0) != 2
+        || res.snapshot("after_set2")?.x[cfg_live_addr + 19] != 2
+        || !res.first("pu_set0b")?.outcome.is_ok()
+        || !res.first("pu_set_bad3")?.outcome.is_stall()
+        || res.first_bytes("vc_err_bad3")? != [0x04]
     {
         return Err(EmuError::Assertion(format!(
             "{target}: V2 PU Backlight Comp (CS=0x01) aspect control mismatch"

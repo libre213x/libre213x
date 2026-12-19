@@ -70,7 +70,7 @@ static const __code uint8_t xu_max_tbl[UVC_XU_NUM_CONTROLS] = {
 #endif
     1U,
 #if MS_ASPECT_CAPABLE
-    1U,
+    2U,
 #else
     0U,
 #endif
@@ -989,7 +989,7 @@ void uvc_vc_setup(void) MS_NONBANKED
         break;
     case UVC_GET_MAX:
 #if MS_ASPECT_CAPABLE
-        val16 = (idx >= 4) ? 1U : UVC_PU_MAX;
+        val16 = (idx == 5) ? 2U : (idx == 4) ? 1U : UVC_PU_MAX;
 #else
         val16 = (idx == 4) ? 1U : UVC_PU_MAX;
 #endif
@@ -1109,7 +1109,7 @@ void uvc_vc_out_complete(void) MS_NONBANKED
     dma_read_xdata(DMA_EP0_OUT_BUF, buf, 2U);
     val = get_le16_x(buf);
 #if MS_ASPECT_CAPABLE
-    if (val > ((idx >= 4) ? 1U : UVC_PU_MAX)) {
+    if (val > ((idx == 5) ? 2U : (idx == 4) ? 1U : UVC_PU_MAX)) {
 #else
     if (val > ((idx == 4) ? 1U : UVC_PU_MAX)) {
 #endif

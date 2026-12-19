@@ -294,7 +294,7 @@ impl<T: Transport> Device<T> {
         }
         if key == CfgKey::AspectMode && val != 0 && !info.caps.aspect_mode {
             return Err(ChipError::OpenCfgUnsupportedFeature(
-                "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
+                "aspect_mode=aspect/native requires CAP_ASPECT_MODE in firmware build",
             ));
         }
         self.send_set_key_unchecked(key_id, val)
@@ -338,9 +338,13 @@ impl<T: Transport> Device<T> {
                 "spdif_out_mode=true requires CAP_SPDIF_OUT in firmware build",
             ));
         }
-        if profile.aspect_mode == Some(AspectMode::Aspect) && !info.caps.aspect_mode {
+        if matches!(
+            profile.aspect_mode,
+            Some(AspectMode::Aspect | AspectMode::Native)
+        ) && !info.caps.aspect_mode
+        {
             return Err(ChipError::OpenCfgUnsupportedFeature(
-                "aspect_mode=aspect requires CAP_ASPECT_MODE in firmware build",
+                "aspect_mode=aspect/native requires CAP_ASPECT_MODE in firmware build",
             ));
         }
 

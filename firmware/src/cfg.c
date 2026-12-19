@@ -69,7 +69,7 @@ const __code uint8_t cfg_policy_max[MS_CFG_POLICY_COUNT] = {
     100U, /* 0x10: pu_def[1] */
     100U, /* 0x11: pu_def[2] */
     100U, /* 0x12: pu_def[3] */
-    1U,   /* 0x13: aspect_mode */
+    2U,   /* 0x13: aspect_mode */
     1U,   /* 0x14: deinterlace */
     2U,   /* 0x15: rgb_limit */
     1U,   /* 0x16: low_latency */

@@ -111,6 +111,7 @@ import {
   encodeWriteFlash1,
   encodeWriteFlash4,
   encodeWriteSfr,
+  formatCfgKeyValue,
   getPartialPrivacyWarning,
   getPrivacyScope,
   isSSeriesPid,
@@ -121,6 +122,7 @@ import {
   pidToTargetId,
   prepareRuntimeEdid,
   sha256Hex,
+  validateCfgKeyValue,
   validateFlashReport,
   validateReadOnlyReport,
   validateReplacementEdid,
@@ -1709,8 +1711,12 @@ test('openCfg (0xA0): live config read/set/NVS save/reset and stock/recovery wri
   assert.equal(await dev.setCfgKey(6, 1), 1); // edid_mode = fallback
   assert.equal(await dev.setCfgKey(20, 1), 1); // deinterlace = bypass
 
-  // aspect_mode=1 refused on V3 lacking CAP_ASPECT_MODE
+  // aspect_mode=1/2 refused on V3 lacking CAP_ASPECT_MODE
   await assert.rejects(() => dev.setCfgKey(19, 1), /requires firmware capability aspectMode/);
+  await assert.rejects(() => dev.setCfgKey(19, 2), /requires firmware capability aspectMode/);
+  assert.equal(validateCfgKeyValue(19, 2).name, 'aspect_mode');
+  assert.equal(formatCfgKeyValue(19, 2), 'native');
+  assert.throws(() => validateCfgKeyValue(19, 3), /expected 0\.\.=2/);
 
   // Save to NVS (polls busy -> idle)
   const saved = await dev.saveCfgNvs({ pollDelayMs: 0 });

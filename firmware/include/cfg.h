@@ -218,7 +218,7 @@ struct ms_cfg_body {
     uint8_t edid_mode;           /* 0=auto DDC filter on TX chips, 1=force fallback EDID */
     uint8_t pu_def[4];           /* 0..100 Brightness/Contrast/Hue/Saturation defaults */
     uint8_t serial_override[8];  /* 8 ASCII digits '0'..'9', or 0xFF x 8 = flash/fallback */
-    uint8_t aspect_mode;         /* 0=stretch, 1=aspect (pillarbox/letterbox if supported) */
+    uint8_t aspect_mode;         /* 0=stretch, 1=aspect (pillarbox/letterbox), 2=native (1:1 top-left, if supported) */
     uint8_t deinterlace;         /* 0=auto hw deinterlacer, 1=bypass */
     uint8_t rgb_limit;           /* 0=auto, 1=off (full-range YUV), 2=on (force limited) */
     uint8_t low_latency;         /* 0=auto (hi-res only), 1=genlock */

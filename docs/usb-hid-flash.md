@@ -89,7 +89,7 @@ UVC Processing Unit (`PU(2)`) controls:
 | Hue | `0x06` | `0..100` (default `50`) | All targets |
 | Saturation | `0x07` | `0..100` (default `50`) | All targets |
 | Sharpness | `0x08` | `0..1` | All targets |
-| Backlight Compensation | `0x01` | `0..1` | V2 only (`bmControls = [0x1F, 0x01]`), mapped to `cfg_live.aspect_mode` |
+| Backlight Compensation | `0x01` | `0..2` | V2 only (`bmControls = [0x1F, 0x01]`), mapped to `cfg_live.aspect_mode` |
 
 ### Optional UVC Extension Unit (`XU(4)`)
 
@@ -103,7 +103,7 @@ Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"M
 | `4` | Key `3` | `mjpeg_q_default` | 1 B R/W | `0` auto, `1..4` Q0..Q3 |
 | `5` | Key `5` | `spdif_out_mode` | 1 B R/W | `0..1` (`0` max if unsupported) |
 | `6` | Key `6` | `edid_mode` | 1 B R/W | `0` auto DDC, `1` fallback |
-| `7` | Key `19` | `aspect_mode` | 1 B R/W | `0` stretch, `1` aspect (V2 only, `0` max on V3) |
+| `7` | Key `19` | `aspect_mode` | 1 B R/W | `0` stretch, `1` aspect, `2` native (V2 only, `0` max on V3) |
 | `8` | Key `20` | `deinterlace` | 1 B R/W | `0` auto, `1` bypass |
 | `9` | Key `4` | `mjpeg_vehc_mode` | 1 B R/W | `0` neutral desktop, `1` stock midpoint |
 | `10` | Key `21` | `rgb_limit` | 1 B R/W | `0` auto, `1` off (full), `2` on (limited) |

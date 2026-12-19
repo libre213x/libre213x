@@ -890,6 +890,8 @@ pub enum AspectMode {
     #[default]
     Stretch = 0,
     Aspect = 1,
+    /// No scaling: the source 1:1 in the top-left corner of the frame (V2).
+    Native = 2,
 }
 
 impl AspectMode {
@@ -897,10 +899,11 @@ impl AspectMode {
         match raw {
             0 => Ok(Self::Stretch),
             1 => Ok(Self::Aspect),
+            2 => Ok(Self::Native),
             value => Err(ProtoError::InvalidOpenCfgValue {
                 key: "aspect_mode",
                 value,
-                expected: "0 (stretch) or 1 (aspect)",
+                expected: "0 (stretch), 1 (aspect) or 2 (native)",
             }),
         }
     }
@@ -909,6 +912,7 @@ impl AspectMode {
         match self {
             Self::Stretch => 0,
             Self::Aspect => 1,
+            Self::Native => 2,
         }
     }
 
@@ -916,6 +920,7 @@ impl AspectMode {
         match self {
             Self::Stretch => "stretch",
             Self::Aspect => "aspect",
+            Self::Native => "native",
         }
     }
 
@@ -923,8 +928,9 @@ impl AspectMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "0" | "stretch" => Ok(Self::Stretch),
             "1" | "aspect" => Ok(Self::Aspect),
+            "2" | "native" => Ok(Self::Native),
             _ => Err(ProtoError::InvalidMscf(format!(
-                "invalid aspect_mode '{s}' (expected stretch or aspect)"
+                "invalid aspect_mode '{s}' (expected stretch, aspect or native)"
             ))),
         }
     }
@@ -2623,9 +2629,13 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
                 .into(),
         ));
     }
-    if req.profile.aspect_mode == Some(AspectMode::Aspect) && !mscf.caps.aspect_mode {
+    if matches!(
+        req.profile.aspect_mode,
+        Some(AspectMode::Aspect | AspectMode::Native)
+    ) && !mscf.caps.aspect_mode
+    {
         return Err(ProtoError::InvalidMscf(
-            "aspect_mode=aspect requires CAP_ASPECT_MODE (cap_flags bit 7) in target firmware"
+            "aspect_mode=aspect/native requires CAP_ASPECT_MODE (cap_flags bit 7) in target firmware"
                 .into(),
         ));
     }
@@ -4435,7 +4445,10 @@ mod tests {
         assert_eq!(AspectMode::Aspect.to_raw(), 1);
         assert_eq!(AspectMode::from_raw(0).unwrap(), AspectMode::Stretch);
         assert_eq!(AspectMode::from_raw(1).unwrap(), AspectMode::Aspect);
-        assert!(AspectMode::from_raw(2).is_err());
+        assert_eq!(AspectMode::Native.to_raw(), 2);
+        assert_eq!(AspectMode::from_raw(2).unwrap(), AspectMode::Native);
+        assert_eq!(AspectMode::parse_str("native").unwrap(), AspectMode::Native);
+        assert!(AspectMode::from_raw(3).is_err());
         assert_eq!(
             AspectMode::parse_str("stretch").unwrap(),
             AspectMode::Stretch
@@ -4475,8 +4488,14 @@ mod tests {
         assert_eq!(&raw[21..24], &[0, 0, 0]);
         assert_eq!(MscfBody::from_bytes(&raw).unwrap(), live);
 
+        let mut native_raw = raw;
+        native_raw[19] = 2;
+        assert_eq!(
+            MscfBody::from_bytes(&native_raw).unwrap().aspect_mode,
+            AspectMode::Native
+        );
         let mut bad_raw = raw;
-        bad_raw[19] = 2;
+        bad_raw[19] = 3;
         assert!(MscfBody::from_bytes(&bad_raw).is_err());
 
         let diff_entries = live.diff_entries(&def);

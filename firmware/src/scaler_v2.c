@@ -96,6 +96,15 @@ static void scaler_compute_aspect(void) MS_SAMEBANK
     if (ar_w < 2U)
         ar_w = 2U;
 
+    /* native: no scaling, source 1:1 in the top-left corner (pads stay 0); larger is cut. */
+    if (cfg_live.aspect_mode == 2U) {
+        if (ar_w < sc_dst_w)
+            sc_disp_w = (uint16_t)(ar_w & (uint16_t)~1U);
+        if (sc_src_h < sc_dst_h)
+            sc_disp_h = sc_src_h;
+        return;
+    }
+
     /* Integer aspect scaling (in_timing.vactive is already frame height on 1080i/480i). */
     tmp = sc_aspect_scale(ar_w, sc_dst_h, sc_src_h);
     if (tmp < sc_dst_w) {

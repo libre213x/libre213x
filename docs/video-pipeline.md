@@ -152,7 +152,9 @@ Stage A (`0xF601..0xF60F`) downscales `sc_src` to the SDRAM window `sc_win` (`<=
 
 ### Hardware Pillarbox and Letterbox (`aspect_mode`, V2 Only)
 
-Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key `19`, `MS_CAP_ASPECT_MODE = 0x80`). This toggle is also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` (`CS = 0x01`, `0..1`, V2 only).
+Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key `19`, `MS_CAP_ASPECT_MODE = 0x80`). This setting is also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` (`CS = 0x01`, `0..2`, V2 only).
+
+`aspect_mode == 2` (`native`) disables scaling: the inner box is the source's own size (width even-aligned, so an odd-width source loses its last column), placed at the top-left corner of the UVC frame with zero padding, and the rest of the canvas is border black. A source wider or taller than the UVC frame is cut at the frame edge, as in `stretch`. Pixel-repetition sources use the logical width, as in `aspect`.
 
 | Register | Address | Configuration |
 |---|---|---|
