@@ -740,7 +740,7 @@ async function handleTxApply() {
 
     const fresh = await dev.readTxCtrl();
     populateTxForm(fresh);
-    logLine('TX / privacy settings applied (volatile RAM; click Save NVS to persist non-transient preferences).');
+    logLine('TX / privacy settings applied (volatile RAM, click Save NVS to persist non-transient preferences).');
   });
 }
 

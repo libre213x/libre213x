@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // High-level guarded SPI flash backup, guided 2-step recovery, sector-only
 // erase/program with fallback, 100% SHA-256 readback verification, and
-// official GitHub release metadata loader.
+// release manifest loader.
 
 import {
   BULK_CHUNK_MAX,
@@ -29,9 +29,6 @@ import {
   parseImage,
   validateFlashImage,
 } from './image.js';
-
-export const GITHUB_REPO = 'libre213x/libre213x';
-export const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
 export const FlashReadMethod = Object.freeze({
   BULK_REPORT3: '0xE7+Report3',
@@ -262,7 +259,7 @@ export async function backupFlash(
   for (let i = 0; i < bytes.length; i++) {
     if (bytes[i] !== verifyBytes[i]) {
       throw new Error(
-        `Dual-read backup mismatch at 0x${toHex(i, 6)} (pass1=0x${toHex(bytes[i], 2)}, pass2=0x${toHex(verifyBytes[i], 2)}); retry backup in recovery mode`
+        `Dual-read backup mismatch at 0x${toHex(i, 6)} (pass1=0x${toHex(bytes[i], 2)}, pass2=0x${toHex(verifyBytes[i], 2)}), retry backup in recovery mode`
       );
     }
   }
@@ -650,36 +647,6 @@ export async function rebootAfterFlash(device, { onLog = null } = {}) {
   }
   await device.close().catch(() => {});
   return { coldReset: false, replugRequired: true };
-}
-
-// Optional GitHub release query (only called on explicit user click; offline-safe).
-export async function fetchLatestRelease(fetchImpl = globalThis.fetch) {
-  if (typeof fetchImpl !== 'function') {
-    throw new Error('fetch API unavailable');
-  }
-  const resp = await fetchImpl(GITHUB_LATEST_RELEASE_API, {
-    headers: { Accept: 'application/vnd.github+json' },
-  });
-  if (!resp.ok) {
-    throw new Error(`GitHub Releases API returned HTTP ${resp.status}`);
-  }
-  const rel = await resp.json();
-  const assets = Array.isArray(rel.assets) ? rel.assets : [];
-  const binaries = assets
-    .filter((a) => typeof a.name === 'string' && a.name.endsWith('.bin'))
-    .map((a) => ({
-      name: a.name,
-      size: a.size,
-      downloadUrl: a.browser_download_url,
-      digest: a.digest || null,
-    }));
-  return {
-    tag: rel.tag_name || 'unknown',
-    name: rel.name || rel.tag_name || 'Latest Release',
-    htmlUrl: rel.html_url || `https://github.com/${GITHUB_REPO}/releases`,
-    publishedAt: rel.published_at || null,
-    binaries,
-  };
 }
 
 // Local release manifest loader (./releases/MANIFEST.json staged by GitHub Pages).

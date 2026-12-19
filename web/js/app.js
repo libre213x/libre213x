@@ -110,7 +110,7 @@ function updateUI() {
     if (state.awaitingRecoveryReconnect) {
       btnConnect.textContent = 'Reconnect recovery device';
       devStatus.textContent = state.recoveryPickerEmpty
-        ? 'Recovery device not listed in Browser HID (older v0.7.1 firmware). Use CLI: ms213xtool flash <firmware.bin> --in-recovery'
+        ? 'Recovery device not listed in Browser HID (< v0.7.2 firmware). Use CLI: ms213xtool flash write --in-recovery --no-backup-check --reboot <firmware.bin>'
         : 'Waiting for recovery device (345f:0001)';
     } else {
       btnConnect.textContent = 'Connect';
@@ -226,7 +226,7 @@ async function handleConnect() {
         if (isRecoveryReconnect) {
           state.recoveryPickerEmpty = true;
           logLine(
-            'No recovery device selected. On macOS/Linux, older v0.7.1 recovery mode lacks HID Interrupt IN EP 0x84 and is hidden from Browser HID until updated; flash via CLI instead: ms213xtool flash <firmware.bin> --in-recovery (or replug USB to exit recovery).'
+            'No recovery device selected. On macOS/Linux, < v0.7.2 recovery mode lacks HID Interrupt IN EP 0x84 and is hidden from Browser HID until updated. Flash via CLI instead: ms213xtool flash write --in-recovery --no-backup-check --reboot <firmware.bin> (or replug USB to exit recovery).'
           );
         } else {
           logLine('Device selection cancelled.');

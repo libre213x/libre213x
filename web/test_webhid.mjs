@@ -2639,6 +2639,29 @@ test('edid builder: presets, patchEdidMonitorName, buildCustomEdid, and edid-dec
   }
   assert.throws(() => patchEdidMonitorName(fullEdid, 'NoSlot'), /No 0xFC monitor name or empty descriptor slot/);
 
+  // 2a. parseCta861 skips reserved SVD 0x00 and 0x80 (128) while keeping valid VICs.
+  const edidWithReservedSvd = base256.slice();
+  // Replace VDB SVDs at 128 + 5..23 cleanly in a minimal CTA-861 extension:
+  // header(4) + VDB(tag=2, len=5: 0x00, 0x80, 0x90(native VIC 16), 0x84(native VIC 4), 0x5F(VIC 95))
+  const ctaStart = 128;
+  edidWithReservedSvd.fill(0, ctaStart, 256);
+  edidWithReservedSvd[ctaStart + 0] = 0x02;
+  edidWithReservedSvd[ctaStart + 1] = 0x03;
+  edidWithReservedSvd[ctaStart + 2] = 10;
+  edidWithReservedSvd[ctaStart + 3] = 0xF0;
+  edidWithReservedSvd[ctaStart + 4] = (2 << 5) | 5;
+  edidWithReservedSvd[ctaStart + 5] = 0x00;
+  edidWithReservedSvd[ctaStart + 6] = 0x80;
+  edidWithReservedSvd[ctaStart + 7] = 0x90;
+  edidWithReservedSvd[ctaStart + 8] = 0x84;
+  edidWithReservedSvd[ctaStart + 9] = 0x5F;
+  let sumCta = 0;
+  for (let i = 0; i < 127; i++) sumCta = (sumCta + edidWithReservedSvd[ctaStart + i]) & 0xFF;
+  edidWithReservedSvd[ctaStart + 127] = (256 - sumCta) & 0xFF;
+  const parsedReserved = parseEdid(edidWithReservedSvd);
+  assert.equal(parsedReserved.checksumsValid, true);
+  assert.deepEqual(parsedReserved.cta861.vics, [16, 4, 95]);
+
   // 3. buildCustomEdid across all preferred modes, mode sets, audio channels, and color modes
   const customCases = [
     {
@@ -3604,7 +3627,7 @@ test('webhid & app: stock 345f:0001 4095B Report 1 padding and empty recovery pi
     /Unsupported HID feature report layout/
   );
 
-  // Empty recovery picker shows actionable CLI fallback for older v0.7.1 firmware.
+  // Empty recovery picker shows actionable CLI fallback for < v0.7.2 firmware.
   await withMockDom({}, async ({ getEl, setNavigator }) => {
     setNavigator({ hid: { requestDevice: async () => [] } });
     flashState.device = null;
@@ -3613,8 +3636,8 @@ test('webhid & app: stock 345f:0001 4095B Report 1 padding and empty recovery pi
     flashState.recoveryPickerEmpty = false;
     await flashHandleConnect();
     assert.equal(flashState.recoveryPickerEmpty, true);
-    assert.match(getEl('device-status').textContent, /ms213xtool flash .*--in-recovery/);
-    assert.match(getEl('log').textContent, /ms213xtool flash .*--in-recovery/);
+    assert.match(getEl('device-status').textContent, /ms213xtool flash write --in-recovery --no-backup-check --reboot/);
+    assert.match(getEl('log').textContent, /ms213xtool flash write --in-recovery --no-backup-check --reboot/);
     flashState.awaitingRecoveryReconnect = false;
     flashState.recoveryPickerEmpty = false;
   });

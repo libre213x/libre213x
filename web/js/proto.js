@@ -6,7 +6,6 @@ export const MACROSILICON_VID = 0x345F;
 export const MACROSILICON_ROM_VID = 0x534D;
 
 export const PAYLOAD_LEN = 8;
-export const FEATURE_REPORT_LEN = 9;
 export const BULK_REPORT_ID = 0x03;
 export const BULK_REPORT2_ID = 0x02;
 export const BULK_REPORT2_PAYLOAD_LEN = 63;
@@ -113,9 +112,6 @@ export const MSCF_SCHEMA_VER = 1;
 export const MSCF_BLOB_LEN = 48;
 export const MSCF_POLICY_OFFSET = 22;
 export const MSCF_BODY_LEN = 24;
-export const MSCF_META_RESERVED_LEN = 6;
-export const MSCF_SERIAL_LEN = 8;
-export const MSCF_BODY_RESERVED_LEN = 1;
 export const MSCF_EDID_LEN = 256;
 
 // Runtime EDID HPD low hold limits (ms and 10 ms firmware ticks)
@@ -2136,7 +2132,7 @@ function parseCta861(ext) {
           const svd = body[i];
           const lo = svd & 0x7F;
           const vic = lo >= 1 && lo <= 64 ? lo : svd;
-          if (vic !== 0 && !vics.includes(vic)) vics.push(vic);
+          if (vic !== 0 && vic !== 128 && !vics.includes(vic)) vics.push(vic);
         }
       } else if (tag === 3 && body.length >= 3) {
         if (body[0] === 0x03 && body[1] === 0x0C && body[2] === 0x00 && body.length >= 7 && body[6] > 0) {
