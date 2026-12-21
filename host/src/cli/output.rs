@@ -1731,6 +1731,13 @@ mod tests {
         let v3_text = format_image_report("v3.bin", &v3_report);
         assert!(v3_text.contains("Flash Serial: 12345678 (offset 0x18040)\n"));
         assert!(!v3_text.contains("USB2:"));
+
+        v3[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + 16]
+            .copy_from_slice(b"2026052100001234");
+        let v3_ascii_report = parse_image(&v3).unwrap();
+        let v3_ascii_text = format_image_report("v3_ascii.bin", &v3_ascii_report);
+        assert!(v3_ascii_text.contains("Flash Serial: 2026052100001234 (offset 0x18040)\n"));
+        assert!(!v3_ascii_text.contains("USB2:"));
     }
 
     #[test]

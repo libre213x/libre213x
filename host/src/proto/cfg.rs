@@ -611,7 +611,7 @@ impl fmt::Display for EdidRuntimeAction {
     }
 }
 
-/// Runtime hardware AV test pattern generator mode for HID `0xA0 0x07` (`CFG_SUB_TESTGEN`).
+/// Runtime hardware AV test pattern generator mode for HID `0xA0 0x09` (`CFG_SUB_TESTGEN`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
@@ -678,7 +678,7 @@ impl fmt::Display for TestgenMode {
     }
 }
 
-/// Live SDRAM OSD banner action for HID `0xA0 0x08` (`CFG_SUB_OSD_CMD`).
+/// Live SDRAM OSD banner action for HID `0xA0 0x0A` (`CFG_SUB_OSD_CMD`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
@@ -1106,7 +1106,7 @@ impl fmt::Display for LowLatencyMode {
     }
 }
 
-/// Runtime-mutable policy key (`key_id` `0..=10` or `19..=21`, matching `body` byte offsets).
+/// Runtime-mutable policy key (`key_id` `0..=10` or `19..=22`, matching `body` byte offsets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CfgKey {
@@ -1434,7 +1434,7 @@ pub fn parse_bool_str(key: &'static str, s: &str) -> Result<bool, ProtoError> {
     }
 }
 
-/// Validate a raw `key_id` (`0..=10`, `19`, or `20`) and value byte before transmitting `0xA0 0x03`.
+/// Validate a raw `key_id` (`0..=10` or `19..=22`) and value byte before transmitting `0xA0 0x03`.
 pub fn validate_cfg_key_value(key_id: u8, val: u8) -> Result<CfgKey, ProtoError> {
     let key = CfgKey::from_id(key_id).ok_or(ProtoError::InvalidOpenCfgKey(key_id))?;
     key.validate_raw_value(val)?;
@@ -2627,6 +2627,11 @@ pub fn patch_firmware_image(data: &[u8], req: &PatchRequest) -> Result<PatchOutp
         return Err(ProtoError::InvalidMscf(
             "spdif_out_mode=true requires CAP_SPDIF_OUT (cap_flags bit 1) in target firmware"
                 .into(),
+        ));
+    }
+    if req.profile.edid_mode == Some(EdidMode::Fallback) && !mscf.caps.hdmi_tx {
+        return Err(ProtoError::InvalidMscf(
+            "edid_mode=fallback requires CAP_HDMI_TX (cap_flags bit 0) in target firmware".into(),
         ));
     }
     if matches!(

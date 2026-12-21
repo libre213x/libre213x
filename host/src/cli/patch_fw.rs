@@ -179,6 +179,7 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
         MscfProfile::default()
     };
 
+    let mut explicit_edid = false;
     if let Some(ref prof_path) = opts.profile {
         let text = std::fs::read_to_string(prof_path).map_err(|e| {
             CliError::operational(format!(
@@ -189,6 +190,9 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
         let ext = prof_path.extension().and_then(|s| s.to_str());
         let file_prof = MscfProfile::parse_auto(&text, ext)
             .map_err(|e| CliError::operational(e.to_string()))?;
+        if file_prof.edid_mode.is_some() {
+            explicit_edid = true;
+        }
         profile.merge_override(&file_prof);
     }
 
@@ -226,6 +230,7 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
                 }
                 CfgKey::SpdifOutMode => cli_overrides.spdif_out_mode = Some(raw != 0),
                 CfgKey::EdidMode => {
+                    explicit_edid = true;
                     cli_overrides.edid_mode =
                         Some(EdidMode::from_raw(raw).map_err(|e| CliError::usage(e.to_string()))?);
                 }
@@ -290,6 +295,16 @@ pub fn run(opts: PatchFwOptions, json: bool) -> Result<(), CliError> {
             opts.input.display()
         ))
     })?;
+
+    if opts.preset.is_some()
+        && !explicit_edid
+        && parse_image(&input_bytes)
+            .ok()
+            .and_then(|r| r.mscf)
+            .is_some_and(|m| !m.caps.hdmi_tx)
+    {
+        profile.edid_mode = None;
+    }
 
     if pu_overrides.iter().any(Option::is_some) {
         let mut base = profile

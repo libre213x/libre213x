@@ -600,7 +600,15 @@ pub fn run_with_device<T: Transport, W1: Write, W2: Write>(
                 if show {
                     write_preset_show(out, preset, json)?;
                 } else {
-                    let profile = preset.profile();
+                    let mut profile = preset.profile();
+                    if dev
+                        .info()
+                        .open_cfg
+                        .as_ref()
+                        .is_some_and(|c| !c.caps.hdmi_tx)
+                    {
+                        profile.edid_mode = None;
+                    }
                     let report = dev.apply_cfg_profile(&profile)?;
                     if json {
                         write_json_to(
@@ -1474,6 +1482,50 @@ mod tests {
             live_def.deinterlace,
             ms213xtool::proto::cfg::DeinterlaceMode::Auto
         );
+
+        // TX-less MS2130S (!CAP_HDMI_TX) skips edid_mode in preset hsdaoh while still
+        // rejecting explicit `config set edid_mode fallback`.
+        use ms213xtool::proto::cfg::{EdidMode, TARGET_MS2130S};
+        let cfg_30s = MockOpenCfg::new(TARGET_MS2130S, CAP_S_SERIES, 0, 6, &MscfBody::default());
+        let mut dev_30s =
+            Device::probe(MockTransport::for_model(ChipModel::Ms2130s).with_open_cfg(cfg_30s))
+                .unwrap();
+        out.clear();
+        run_with_device(
+            &mut dev_30s,
+            ConfigCommand::Preset {
+                name: Some("hsdaoh".into()),
+                show: false,
+            },
+            true,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        let val_30s: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let applied_keys: Vec<&str> = val_30s["applied"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["key"].as_str())
+            .collect();
+        assert!(!applied_keys.contains(&"edid_mode"));
+        let live_30s = dev_30s.read_live_cfg().unwrap();
+        assert_eq!(live_30s.raw_bypass_mode, 3);
+        assert_eq!(live_30s.edid_mode, EdidMode::Auto);
+
+        let err_edid = run_with_device(
+            &mut dev_30s,
+            ConfigCommand::Set {
+                key: "edid_mode".into(),
+                value: "fallback".into(),
+            },
+            false,
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert_eq!(err_edid.code, 1);
     }
 
     #[test]

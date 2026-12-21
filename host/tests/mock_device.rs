@@ -1826,3 +1826,42 @@ fn read_status_reads_v3_path_mode_on_open_fw_only() {
     let zero_st = zero_dev.read_status().unwrap();
     assert_eq!(zero_st.scaler.as_ref().and_then(|s| s.v3_path_mode), None);
 }
+
+#[test]
+fn dump_synthetic_v3_flash_parses_16_byte_ascii_serial_and_txless_rejects_edid_mode() {
+    use ms213xtool::proto::image::{FLASH_SERIAL_LEN_V3, FLASH_SERIAL_OFFSET_V3};
+
+    let mut fw = make_synth_v3_flash(0x40000, false);
+    fw[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+        .copy_from_slice(b"2026052100001234");
+
+    let mut mock = MockTransport::for_model(ChipModel::Ms2130s)
+        .with_sfr(SFR_SPIM_CFG, 0xD0)
+        .with_enforce_pin_mux(true)
+        .with_enforce_spim_cfg(true)
+        .with_open_cfg(MockOpenCfg::new(
+            TARGET_MS2130S,
+            CAP_S_SERIES,
+            0,
+            6,
+            &MscfBody::default(),
+        ))
+        .with_flash(fw);
+    mock.xdata_mut()[0xF01F] = 0x10;
+    let mut dev = Device::probe(mock).unwrap();
+
+    let dump = dev
+        .dump_firmware(DumpScope::FullFlash, None, None, |_, _| {})
+        .unwrap();
+    let img = dump.image.unwrap();
+    let ser = img.flash_serial.expect("V3 16-byte ASCII serial");
+    assert_eq!(ser.offset, FLASH_SERIAL_OFFSET_V3);
+    assert_eq!(ser.serial, "2026052100001234");
+
+    // TX-less MS2130S rejects edid_mode=fallback while allowing edid_mode=auto.
+    assert_eq!(dev.set_cfg_field(CfgKey::EdidMode, 0).unwrap(), 0);
+    assert!(matches!(
+        dev.set_cfg_field(CfgKey::EdidMode, 1),
+        Err(ChipError::OpenCfgUnsupportedFeature(_))
+    ));
+}

@@ -13,8 +13,8 @@ use crate::proto::audio::{
 use crate::proto::cfg::{
     CAP_ASPECT_MODE, CAP_EXT_CODEC, CAP_FLASH_SAVE, CAP_HDMI_TX, CAP_S_SERIES, CAP_SPDIF_OUT,
     CAP2_AUDIO_MIXER, CAP2_LIVE_OSD, CAP2_TESTGEN, CAP2_TX_CTRL, CAP2_UAC_OUT, MSCF_BODY_LEN,
-    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_BLANK_DEF_RGB, TX_CAP_PAT_DEF_HW,
-    TestgenMode, TxParam, TxVsifMode, validate_cfg_key_value,
+    MSCF_SCHEMA_VER, MscfBody, NvsAction, OsdLiveAction, TX_BLANK_DEF_RGB, TX_BLANK_OPT_P21_BTN,
+    TX_CAP_PAT_DEF_HW, TestgenMode, TxParam, validate_cfg_key_value,
 };
 use crate::proto::chip::{
     ChipFamily, ChipModel, is_hid_only_pid, is_s_series_pid, lookup_known_device,
@@ -1130,6 +1130,7 @@ impl Transport for MockTransport {
                         if cfg.recovery {
                             p[7] = 4; // recovery
                         } else if (key_id == 5 && val == 1 && (cfg.cap_flags & CAP_SPDIF_OUT) == 0)
+                            || (key_id == 6 && val != 0 && (cfg.cap_flags & CAP_HDMI_TX) == 0)
                             || (key_id == 19 && val != 0 && (cfg.cap_flags & CAP_ASPECT_MODE) == 0)
                         {
                             p[7] = 3; // unsupported
@@ -1719,11 +1720,10 @@ impl Transport for MockTransport {
                                             | TxParam::CapPattern
                                             | TxParam::CapBlankEn
                                     ))
-                                    || (has_tx
-                                        && !is_s
-                                        && (param == TxParam::AudSrc
-                                            || (param == TxParam::VsifMode
-                                                && arg1 == TxVsifMode::Passthrough.to_raw())))
+                                    || (!is_s
+                                        && param == TxParam::BlankOpts
+                                        && (arg1 & TX_BLANK_OPT_P21_BTN) != 0)
+                                    || (has_tx && !is_s && param == TxParam::AudSrc)
                                 {
                                     p[7] = 3;
                                 } else {
@@ -2471,6 +2471,42 @@ mod tests {
         assert_eq!(
             decode_cfg_set_key(20, &rep_bad_deint),
             Err(ProtoError::OpenCfgDevice(OpenCfgErr::Range))
+        );
+
+        // TX-less MS2130 allows edid_mode=0 (auto) and rejects edid_mode=1 (fallback).
+        let req_edid0 = cfg_set_key_req(Framing::UnnumberedReport0, 6, 0).unwrap();
+        let rep_edid0 = reply_payload(&mock.xfer8(&req_edid0).unwrap());
+        assert_eq!(decode_cfg_set_key(6, &rep_edid0).unwrap(), 0);
+
+        let req_edid1 = cfg_set_key_req(Framing::UnnumberedReport0, 6, 1).unwrap();
+        let rep_edid1 = reply_payload(&mock.xfer8(&req_edid1).unwrap());
+        assert_eq!(
+            decode_cfg_set_key(6, &rep_edid1),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
+        );
+
+        // V2 MS2131 rejects TX_BLANK_OPT_P21_BTN (0x04) while allowing 0x03.
+        use crate::proto::wire::{cfg_tx_set_param_req, decode_cfg_tx_set_param};
+        let v2_tx_cfg =
+            MockOpenCfg::new(0x31, CAP_HDMI_TX, 0, 6, &MscfBody::default()).with_cap2(CAP2_TX_CTRL);
+        let mut v2_tx_mock = MockTransport::for_model(ChipModel::Ms2131).with_open_cfg(v2_tx_cfg);
+        let req_bo_ok =
+            cfg_tx_set_param_req(Framing::UnnumberedReport0, TxParam::BlankOpts, 0x03).unwrap();
+        let rep_bo_ok = reply_payload(&v2_tx_mock.xfer8(&req_bo_ok).unwrap());
+        assert_eq!(
+            decode_cfg_tx_set_param(TxParam::BlankOpts, &rep_bo_ok).unwrap(),
+            0x03
+        );
+        let req_bo_bad = cfg_tx_set_param_req(
+            Framing::UnnumberedReport0,
+            TxParam::BlankOpts,
+            TX_BLANK_OPT_P21_BTN,
+        )
+        .unwrap();
+        let rep_bo_bad = reply_payload(&v2_tx_mock.xfer8(&req_bo_bad).unwrap());
+        assert_eq!(
+            decode_cfg_tx_set_param(TxParam::BlankOpts, &rep_bo_bad),
+            Err(ProtoError::OpenCfgDevice(OpenCfgErr::Unsupported))
         );
     }
 

@@ -8,9 +8,9 @@ use std::process::Command;
 
 use ms213xtool::proto::cfg::{
     AspectMode, CAP_ASPECT_MODE, CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES, CAP_SPDIF_OUT, CAP_UVC_XU,
-    DeinterlaceMode, LowLatencyMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET,
-    MSCF_SCHEMA_VER, MscfBlob, MscfBody, MscfCaps, MscfTarget, RgbLimitMode, TARGET_MS2131,
-    TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
+    DeinterlaceMode, EdidMode, LowLatencyMode, MSCF_BLOB_LEN, MSCF_EDID_LEN, MSCF_POLICY_OFFSET,
+    MSCF_SCHEMA_VER, MscfBlob, MscfBody, MscfCaps, MscfTarget, RgbLimitMode, TARGET_MS2130S,
+    TARGET_MS2131, TARGET_MS2131S, V3_BANK0_MIRROR_DST, V3_COMMON_MIRROR_SRC, V3_MIRROR_LEN,
 };
 use ms213xtool::proto::edid::EDID_HEADER;
 use ms213xtool::proto::image::{
@@ -1045,4 +1045,68 @@ fn cli_config_and_mixer_nvs_grammar_rejects_invalid_flag_combinations_with_code_
         .output()
         .expect("run ms213x config preset hsdaoh --show");
     assert_eq!(show_ok.status.code(), Some(0));
+}
+
+#[test]
+fn cli_patch_fw_preset_skips_edid_mode_on_txless_and_rejects_explicit_fallback() {
+    let dir = tmp_dir("txless_preset_edid");
+    let edid = make_edid_256(0x21, 0x57, 0x3001);
+
+    let mut img_30s = vec![0xFFu8; V3_TRAILER_END];
+    img_30s[0..16].copy_from_slice(&[
+        0x3C, 0xC3, 0x80, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00, 26, 11, 25, 0,
+    ]);
+    let mscf = make_mscf_bytes(TARGET_MS2130S, CAP_S_SERIES, 0x7F00);
+    img_30s[HEADER_LEN + 0x0200..HEADER_LEN + 0x0200 + MSCF_BLOB_LEN].copy_from_slice(&mscf);
+    img_30s[HEADER_LEN + 0x7F00..HEADER_LEN + 0x7F00 + edid.len()].copy_from_slice(&edid);
+    let mut mirror = [0u8; V3_MIRROR_LEN];
+    mirror.copy_from_slice(
+        &img_30s
+            [HEADER_LEN + V3_COMMON_MIRROR_SRC..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+    );
+    img_30s[HEADER_LEN + V3_BANK0_MIRROR_DST..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+        .copy_from_slice(&mirror);
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr.copy_from_slice(&img_30s[..HEADER_LEN]);
+    let hsum = compute_header_sum(MagicClass::SpiFlash3cC3, &hdr);
+    let csum = sum16(&img_30s[HEADER_LEN..HEADER_LEN + V3_BANKED_CODE_LEN]);
+    let tr = HEADER_LEN + V3_BANKED_CODE_LEN;
+    img_30s[tr..tr + 2].copy_from_slice(&hsum.to_be_bytes());
+    img_30s[tr + 2..tr + 4].copy_from_slice(&csum.to_be_bytes());
+
+    let in_path = dir.join("ms2130s_in.bin");
+    let out_ok = dir.join("ms2130s_hsdaoh.bin");
+    let out_err = dir.join("ms2130s_err.bin");
+    std::fs::write(&in_path, &img_30s).unwrap();
+    let _ = std::fs::remove_file(&out_err);
+
+    // `--preset hsdaoh` on TX-less MS2130S skips `edid_mode` cleanly.
+    let ok = Command::new(bin_path())
+        .args(["image", "patch"])
+        .arg(&in_path)
+        .arg(&out_ok)
+        .args(["--preset", "hsdaoh"])
+        .output()
+        .expect("run image patch --preset hsdaoh on MS2130S");
+    assert!(
+        ok.status.success(),
+        "preset hsdaoh on MS2130S failed: stderr={}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let rep = parse_image(&std::fs::read(&out_ok).unwrap()).unwrap();
+    let mscf_after = rep.mscf.unwrap();
+    assert_eq!(mscf_after.body.raw_bypass_mode, 3);
+    assert_eq!(mscf_after.body.edid_mode, EdidMode::Auto);
+
+    // Explicit `-s edid_mode=fallback` still errors cleanly.
+    let bad = Command::new(bin_path())
+        .args(["image", "patch"])
+        .arg(&in_path)
+        .arg(&out_err)
+        .args(["-s", "edid_mode=fallback"])
+        .output()
+        .expect("run image patch -s edid_mode=fallback on MS2130S");
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("CAP_HDMI_TX"));
+    assert!(!out_err.exists());
 }

@@ -982,7 +982,7 @@ pub enum TxCommand {
 
     /// Control HDMI TX Vendor-Specific InfoFrame policy (auto, passthrough, or strip).
     Vsif {
-        /// VSIF mode: auto, passthrough (S-series), or strip.
+        /// VSIF mode: auto, passthrough, or strip.
         mode: String,
     },
 

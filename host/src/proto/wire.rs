@@ -37,7 +37,7 @@ pub const BULK_REPORT3_PAYLOAD_LEN_4095: usize = 4095;
 pub const BULK_REPORT3_PAYLOAD_LEN_4096: usize = 4096;
 pub const BULK_REPORT_MAX_LEN: usize = BULK_REPORT3_PAYLOAD_LEN_4096 + 1;
 /// HID Report ID 2 (64 B = 1 + 63 payload) and streaming-safe Report ID 3 (<=2048 B)
-/// used by live SDRAM OSD upload (`0xA0 0x08`).
+/// used by live SDRAM OSD upload (`0xA0 0x0A`).
 pub const OSD_LIVE_REPORT2_ID: u8 = 0x02;
 pub const OSD_LIVE_REPORT2_LEN: usize = 64;
 pub const OSD_LIVE_REPORT2_CHUNK_MAX: usize = 63;

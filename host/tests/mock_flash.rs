@@ -16,9 +16,9 @@ use ms213xtool::proto::cfg::{
 };
 use ms213xtool::proto::chip::{ChipFamily, ChipModel};
 use ms213xtool::proto::image::{
-    ContainerKind, FLASH_SERIAL_OFFSET_V2, HEADER_LEN, MagicClass, OSD_BYTE_LEN, OSD_SLOT0_OFFSET,
-    OSD_SLOT0_PADDED_END, TRAILER_LEN, V3_BANKED_CODE_LEN, V3_TRAILER_END, compute_header_sum,
-    sha256_hex,
+    ContainerKind, FLASH_SERIAL_LEN_V3, FLASH_SERIAL_OFFSET_V2, FLASH_SERIAL_OFFSET_V3, HEADER_LEN,
+    MagicClass, OSD_BYTE_LEN, OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END, TRAILER_LEN,
+    V3_BANKED_CODE_LEN, V3_TRAILER_END, compute_header_sum, sha256_hex,
 };
 use ms213xtool::proto::regs::{REG_PIN_MUX, SFR_P3, SFR_SPIM_CFG};
 use ms213xtool::proto::wire::{
@@ -356,6 +356,330 @@ fn flash_v2_preserves_sector_f000_per_unit_serial_with_64k_backup() {
     );
     assert_eq!(&dev.flash()[..open_v2.len()], open_v2.as_slice());
     assert_no_chip_erase(&dev);
+}
+
+#[test]
+fn flash_v2_64k_sector_f000_read_modify_preserves_00fc40_serial_and_tail() {
+    let serial = [9u8, 1, 4, 5, 3, 3, 9, 4];
+    let tail_sentinel = [0xA5u8, 0x5A, 0x3C];
+    let sentinel_ofs = 0x00FF00usize;
+
+    // 64,563 B V2 image (code_len = 0xFBFF with pinned COLD_RST @ 0xFBE6) reaches sector 0xF000.
+    let full_v2 = build_v2_image(0xFBFF, 0x3A, Some((TARGET_MS2130, 0x18)));
+    assert_eq!(full_v2.len(), 0x0FC33);
+
+    for (write_mode, want_method) in [
+        (WriteMode::Bulk, FlashWriteMethod::BulkReport3),
+        (WriteMode::Write4b, FlashWriteMethod::Write4B),
+        (WriteMode::Write1b, FlashWriteMethod::Write1B),
+    ] {
+        let mut init_flash = vec![0xFFu8; 0x40000];
+        let old_v2 = build_v2_image(0xDA90, 0x11, None);
+        init_flash[..old_v2.len()].copy_from_slice(&old_v2);
+        init_flash[FLASH_SERIAL_OFFSET_V2..FLASH_SERIAL_OFFSET_V2 + 8].copy_from_slice(&serial);
+        init_flash[sentinel_ofs..sentinel_ofs + tail_sentinel.len()]
+            .copy_from_slice(&tail_sentinel);
+        // NVS sector at 0x10000 must stay untouched as well.
+        init_flash[0x10000..0x10004].copy_from_slice(b"NV\x01\x01");
+
+        let mock = MockTransport::for_model(ChipModel::Ms2130)
+            .with_topology(6, 1, "6-1", "usb-0000:00:14.0-1")
+            .with_flash(init_flash)
+            .with_enforce_pin_mux(true)
+            .with_enforce_spim_cfg(true)
+            .with_enforce_p3_cs(true)
+            .with_sfr(SFR_SPIM_CFG, 0xD0)
+            .with_sfr(SFR_P3, 0xFB);
+        let backend = MockBackend::new(vec![mock]);
+
+        let report = run_flash(
+            &backend,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: full_v2.clone(),
+                image_label: "ms2130.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: false,
+                reboot: false,
+                exit_hid_only: false,
+                write_mode,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(report.sectors_erased, 16);
+        assert_eq!(report.write_method, want_method);
+        let dev_arc = backend.device(0);
+        let dev = dev_arc.lock().unwrap();
+        assert!(dev.erased_sectors().contains(&0xF000));
+        assert_eq!(&dev.flash()[..full_v2.len()], full_v2.as_slice());
+        assert_eq!(
+            &dev.flash()[FLASH_SERIAL_OFFSET_V2..FLASH_SERIAL_OFFSET_V2 + 8],
+            &serial
+        );
+        assert_eq!(
+            &dev.flash()[sentinel_ofs..sentinel_ofs + tail_sentinel.len()],
+            &tail_sentinel
+        );
+        assert_eq!(&dev.flash()[0x10000..0x10004], b"NV\x01\x01");
+        assert_no_chip_erase(&dev);
+    }
+}
+
+#[test]
+fn flash_v3a_and_v3b_preserve_018040_serial_across_sector_18_with_sha256_order() {
+    let serial_v3a = *b"2026052100001234";
+    let serial_v3b = *b"2026052100009999";
+    let tail_sentinel = [0xA5u8, 0x5A, 0x3C];
+    let v3a_sentinel_ofs = 0x018200usize;
+    let v3b_sentinel_ofs = 0x018F00usize;
+
+    let v3a_img = build_v3_image(
+        0x31,
+        false,
+        Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES)),
+    );
+    assert_eq!(v3a_img.len(), V3_TRAILER_END);
+    let v3b_img = build_v3_image(
+        0x52,
+        true,
+        Some((TARGET_MS2131S, CAP_HDMI_TX | CAP_S_SERIES | CAP_OSD)),
+    );
+    assert_eq!(v3b_img.len(), OSD_SLOT0_PADDED_END);
+    assert!(
+        v3b_img[FLASH_SERIAL_OFFSET_V3..0x19000]
+            .iter()
+            .all(|&b| b == 0xFF)
+    );
+
+    let old_v3 = build_v3_image(0x11, false, None);
+
+    for (write_mode, want_method) in [
+        (WriteMode::Bulk, FlashWriteMethod::BulkReport3),
+        (WriteMode::Write4b, FlashWriteMethod::Write4B),
+        (WriteMode::Write1b, FlashWriteMethod::Write1B),
+    ] {
+        // 1. V3a (98,356 B): sector 0x18000 erased, 0x018040..0x018FFF preserved & readback-verified.
+        let mut init_a = vec![0xFFu8; 0x40000];
+        init_a[..old_v3.len()].copy_from_slice(&old_v3);
+        init_a[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+            .copy_from_slice(&serial_v3a);
+        init_a[v3a_sentinel_ofs..v3a_sentinel_ofs + tail_sentinel.len()]
+            .copy_from_slice(&tail_sentinel);
+        init_a[0x20000..0x20004].copy_from_slice(b"NV\x01\x01");
+
+        let mock_a = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(8, 13, "8-1.3", "usb-0000:00:14.0-1.3")
+            .with_flash(init_a)
+            .with_enforce_pin_mux(true)
+            .with_enforce_spim_cfg(true)
+            .with_enforce_p3_cs(true)
+            .with_sfr(SFR_SPIM_CFG, 0xD0)
+            .with_sfr(SFR_P3, 0xFB);
+        let backend_a = MockBackend::new(vec![mock_a]);
+
+        let rep_a = run_flash(
+            &backend_a,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: v3a_img.clone(),
+                image_label: "ms2131s.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: false,
+                reboot: false,
+                exit_hid_only: false,
+                write_mode,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(rep_a.sectors_erased, 25);
+        assert_eq!(rep_a.write_method, want_method);
+        assert_eq!(rep_a.readback_sha256, sha256_hex(&v3a_img));
+        {
+            let dev_arc = backend_a.device(0);
+            let dev = dev_arc.lock().unwrap();
+            assert!(dev.erased_sectors().contains(&0x18000));
+            assert_eq!(&dev.flash()[..v3a_img.len()], v3a_img.as_slice());
+            assert_eq!(
+                &dev.flash()[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3],
+                &serial_v3a
+            );
+            assert_eq!(
+                &dev.flash()[v3a_sentinel_ofs..v3a_sentinel_ofs + tail_sentinel.len()],
+                &tail_sentinel
+            );
+            assert_eq!(&dev.flash()[0x20000..0x20004], b"NV\x01\x01");
+            assert_no_chip_erase(&dev);
+        }
+
+        // 2. V3b (116,736 B): image overlaps 0x018040..0x018FFF with 0xFF padding; SHA-256 must
+        //    verify BEFORE restoring serial, then readback-verify 0x018040..0x018FFF.
+        let mut init_b = vec![0xFFu8; 0x40000];
+        init_b[..old_v3.len()].copy_from_slice(&old_v3);
+        init_b[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+            .copy_from_slice(&serial_v3b);
+        init_b[v3b_sentinel_ofs..v3b_sentinel_ofs + tail_sentinel.len()]
+            .copy_from_slice(&tail_sentinel);
+
+        let mock_b = MockTransport::for_model(ChipModel::Ms2131s)
+            .with_topology(8, 13, "8-1.3", "usb-0000:00:14.0-1.3")
+            .with_flash(init_b)
+            .with_enforce_pin_mux(true)
+            .with_enforce_spim_cfg(true)
+            .with_enforce_p3_cs(true)
+            .with_sfr(SFR_SPIM_CFG, 0xD0)
+            .with_sfr(SFR_P3, 0xFB);
+        let backend_b = MockBackend::new(vec![mock_b]);
+
+        let rep_b = run_flash(
+            &backend_b,
+            &FlashOptions {
+                selector: DeviceSelector::default(),
+                image_bytes: v3b_img.clone(),
+                image_label: "ms2131s_osd.bin".into(),
+                verify_backup_bytes: None,
+                verify_backup_label: None,
+                force_skip_backup_check: true,
+                allow_target_mismatch: false,
+                already_hid_only: false,
+                wait_replug: false,
+                reboot: false,
+                exit_hid_only: false,
+                write_mode,
+                reenum_timeout_secs: 5.0,
+            },
+            |_| Ok(true),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(rep_b.sectors_erased, 29);
+        assert_eq!(rep_b.write_method, want_method);
+        assert_eq!(rep_b.readback_sha256, sha256_hex(&v3b_img));
+        {
+            let dev_arc = backend_b.device(0);
+            let dev = dev_arc.lock().unwrap();
+            assert!(dev.erased_sectors().contains(&0x18000));
+            assert_eq!(&dev.flash()[..0x18040], &v3b_img[..0x18040]);
+            assert_eq!(
+                &dev.flash()[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3],
+                &serial_v3b
+            );
+            assert_eq!(
+                &dev.flash()[v3b_sentinel_ofs..v3b_sentinel_ofs + tail_sentinel.len()],
+                &tail_sentinel
+            );
+            assert_eq!(
+                &dev.flash()[0x19000..v3b_img.len()],
+                &v3b_img[0x19000..v3b_img.len()]
+            );
+            assert_no_chip_erase(&dev);
+        }
+    }
+
+    // 3. Full SPI backup image (>=256 KiB) with non-0xFF bytes in 0x018040..0x018FFF must NOT be
+    //    rejected; instead preservation is skipped and the backup image is flashed verbatim.
+    let mut full_backup = vec![0xFFu8; 0x40000];
+    full_backup[..v3b_img.len()].copy_from_slice(&v3b_img);
+    let backup_serial = *b"9999888877776666";
+    full_backup[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+        .copy_from_slice(&backup_serial);
+
+    let mut init_flash = vec![0xFFu8; 0x40000];
+    init_flash[..old_v3.len()].copy_from_slice(&old_v3);
+    init_flash[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+        .copy_from_slice(b"1111222233334444");
+
+    let mock_full = MockTransport::for_model(ChipModel::Ms2131s)
+        .with_topology(8, 13, "8-1.3", "usb-0000:00:14.0-1.3")
+        .with_flash(init_flash)
+        .with_enforce_pin_mux(true)
+        .with_enforce_spim_cfg(true)
+        .with_enforce_p3_cs(true)
+        .with_sfr(SFR_SPIM_CFG, 0xD0)
+        .with_sfr(SFR_P3, 0xFB);
+    let backend_full = MockBackend::new(vec![mock_full]);
+    let rep_full = run_flash(
+        &backend_full,
+        &FlashOptions {
+            selector: DeviceSelector::default(),
+            image_bytes: full_backup.clone(),
+            image_label: "backup_256k.bin".into(),
+            verify_backup_bytes: None,
+            verify_backup_label: None,
+            force_skip_backup_check: true,
+            allow_target_mismatch: false,
+            already_hid_only: true,
+            wait_replug: false,
+            reboot: false,
+            exit_hid_only: false,
+            write_mode: WriteMode::Auto,
+            reenum_timeout_secs: 5.0,
+        },
+        |_| Ok(true),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(rep_full.readback_sha256, sha256_hex(&full_backup));
+    assert_eq!(
+        &backend_full.device(0).lock().unwrap().flash()
+            [FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3],
+        &backup_serial
+    );
+
+    // 4. Corrupt write at 0x018040 during V3a serial restore fails readback verify cleanly.
+    let mut init_err = vec![0xFFu8; 0x40000];
+    init_err[..old_v3.len()].copy_from_slice(&old_v3);
+    init_err[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+        .copy_from_slice(&serial_v3a);
+    let mock_err = MockTransport::new(0x345F, 0x0001, ChipFamily::V3, Framing::NumberedReport1)
+        .with_flash(init_err)
+        .with_corrupt_write_offset(Some(FLASH_SERIAL_OFFSET_V3));
+    let backend_err = MockBackend::new(vec![mock_err]);
+    let err = run_flash(
+        &backend_err,
+        &FlashOptions {
+            selector: DeviceSelector::default(),
+            image_bytes: v3a_img,
+            image_label: "ms2131s.bin".into(),
+            verify_backup_bytes: None,
+            verify_backup_label: None,
+            force_skip_backup_check: true,
+            allow_target_mismatch: false,
+            already_hid_only: true,
+            wait_replug: false,
+            reboot: false,
+            exit_hid_only: false,
+            write_mode: WriteMode::Auto,
+            reenum_timeout_secs: 5.0,
+        },
+        |_| Ok(true),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    match err {
+        ChipError::FlashOp(msg) => {
+            assert!(msg.contains("V3 serial restore verification failed"));
+            assert!(msg.contains("0x018040"));
+        }
+        other => panic!("expected V3 serial restore FlashOp error, got {other:?}"),
+    }
+    assert!(backend_err.device(0).lock().unwrap().is_hid_only());
 }
 
 #[test]

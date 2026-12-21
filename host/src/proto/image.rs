@@ -37,10 +37,11 @@ pub const OSD_BYTE_LEN: usize = OSD_LOGO_RAW_LEN;
 pub const OSD_SLOT0_PADDED_END: usize = 0x1C800;
 pub const OSD_SLOT1_PADDED_END: usize = 0x21800;
 
-// Per-unit 8-digit decimal serial addresses in full SPI flash dumps
+// Per-unit decimal serial addresses in full SPI flash dumps
 pub const FLASH_SERIAL_OFFSET_V2: usize = 0x0FC40;
 pub const FLASH_SERIAL_OFFSET_V3: usize = 0x18040;
 pub const FLASH_SERIAL_LEN: usize = 8;
+pub const FLASH_SERIAL_LEN_V3: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -481,17 +482,48 @@ pub fn scan_compile_date(code: &[u8]) -> Option<(usize, String)> {
 }
 
 fn scan_flash_serial(data: &[u8], is_v3: bool) -> Option<FlashSerial> {
-    let offset = if is_v3 {
-        FLASH_SERIAL_OFFSET_V3
-    } else {
-        FLASH_SERIAL_OFFSET_V2
-    };
-    let slice = data.get(offset..offset + FLASH_SERIAL_LEN)?;
-    if slice.iter().all(|&b| b <= 9) {
-        let serial: String = slice.iter().map(|&b| (b'0' + b) as char).collect();
-        Some(FlashSerial { offset, serial })
-    } else {
+    if is_v3 {
+        let slice =
+            data.get(FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3)?;
+        if slice.iter().all(|&b| b.is_ascii_digit()) {
+            let serial = std::str::from_utf8(slice).ok()?.to_string();
+            return Some(FlashSerial {
+                offset: FLASH_SERIAL_OFFSET_V3,
+                serial,
+            });
+        }
+        if slice[FLASH_SERIAL_LEN..FLASH_SERIAL_LEN_V3]
+            .iter()
+            .all(|&b| b == 0xFF)
+        {
+            let head = &slice[..FLASH_SERIAL_LEN];
+            if head.iter().all(|&b| b.is_ascii_digit()) {
+                let serial = std::str::from_utf8(head).ok()?.to_string();
+                return Some(FlashSerial {
+                    offset: FLASH_SERIAL_OFFSET_V3,
+                    serial,
+                });
+            }
+            if head.iter().all(|&b| b <= 9) {
+                let serial: String = head.iter().map(|&b| (b'0' + b) as char).collect();
+                return Some(FlashSerial {
+                    offset: FLASH_SERIAL_OFFSET_V3,
+                    serial,
+                });
+            }
+        }
         None
+    } else {
+        let slice = data.get(FLASH_SERIAL_OFFSET_V2..FLASH_SERIAL_OFFSET_V2 + FLASH_SERIAL_LEN)?;
+        if slice.iter().all(|&b| b <= 9) {
+            let serial: String = slice.iter().map(|&b| (b'0' + b) as char).collect();
+            Some(FlashSerial {
+                offset: FLASH_SERIAL_OFFSET_V2,
+                serial,
+            })
+        } else {
+            None
+        }
     }
 }
 
@@ -1437,6 +1469,14 @@ pub fn patch_v3b_osd_slot0(
             needed: OSD_SLOT0_PADDED_END,
         });
     }
+    if let Some(ref mscf) = info.mscf {
+        if !mscf.caps.osd {
+            return Err(ProtoError::InvalidMscf(
+                "V3b OSD slot-0 patching requires CAP_OSD (cap_flags bit 6) in target firmware"
+                    .into(),
+            ));
+        }
+    }
     image[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN].copy_from_slice(slot0);
     let _ = validate_flash_image(image)?;
     Ok(())
@@ -1590,6 +1630,40 @@ mod tests {
         let ser = r_v2.flash_serial.expect("per-unit serial at 0xFC40");
         assert_eq!(ser.offset, FLASH_SERIAL_OFFSET_V2);
         assert_eq!(ser.serial, "12345678");
+
+        // V3 16-byte ASCII serial, 8-byte ASCII + 0xFF fallback, 8-byte binary + 0xFF fallback,
+        // and non-digit / short-image rejection.
+        let (mut v3_16, _, _) = make_synthetic_v3_image(0x20000, 0, [0x14, 0x1A, 0x05, 0x15]);
+        v3_16[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+            .copy_from_slice(b"2026052100001234");
+        let r_v3_16 = parse_image(&v3_16).unwrap();
+        let ser_16 = r_v3_16.flash_serial.expect("V3 16-byte ASCII serial");
+        assert_eq!(ser_16.offset, FLASH_SERIAL_OFFSET_V3);
+        assert_eq!(ser_16.serial, "2026052100001234");
+
+        let mut v3_8_ascii = v3_16.clone();
+        v3_8_ascii[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN]
+            .copy_from_slice(b"87654321");
+        v3_8_ascii[FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN
+            ..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+            .fill(0xFF);
+        let ser_8a = parse_image(&v3_8_ascii).unwrap().flash_serial.unwrap();
+        assert_eq!(ser_8a.offset, FLASH_SERIAL_OFFSET_V3);
+        assert_eq!(ser_8a.serial, "87654321");
+
+        let mut v3_8_bin = v3_8_ascii.clone();
+        v3_8_bin[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN]
+            .copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let ser_8b = parse_image(&v3_8_bin).unwrap().flash_serial.unwrap();
+        assert_eq!(ser_8b.offset, FLASH_SERIAL_OFFSET_V3);
+        assert_eq!(ser_8b.serial, "12345678");
+
+        let mut v3_bad_tail = v3_8_ascii;
+        v3_bad_tail[FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN] = 0xAA;
+        assert_eq!(parse_image(&v3_bad_tail).unwrap().flash_serial, None);
+
+        let (v3_short, _, _) = make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
+        assert_eq!(parse_image(&v3_short).unwrap().flash_serial, None);
 
         let mut corrupt = vec![0xFFu8; HEADER_LEN + 0x4000 + TRAILER_LEN];
         corrupt[0..12].copy_from_slice(&[
@@ -2185,6 +2259,46 @@ mod tests {
         assert_eq!(
             &corrupt_v3b[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN],
             before_slot0.as_slice()
+        );
+
+        // When MSCF is present, CAP_OSD (0x40) is required; missing CAP_OSD rejects cleanly
+        // without modifying OSD slot 0, while present CAP_OSD succeeds.
+        use crate::proto::cfg::{CAP_HDMI_TX, CAP_OSD, CAP_S_SERIES};
+        let make_v3b_with_mscf =
+            |cap_flags: u8| -> Vec<u8> {
+                let mut img = orig_v3b.clone();
+                img[HEADER_LEN + 0x0100..HEADER_LEN + 0x0100 + 48]
+                    .copy_from_slice(&build_mscf_bytes(TARGET_MS2131S, cap_flags, false));
+                let mut mirror = [0u8; V3_MIRROR_LEN];
+                mirror.copy_from_slice(
+                    &img[HEADER_LEN + V3_COMMON_MIRROR_SRC
+                        ..HEADER_LEN + V3_COMMON_MIRROR_SRC + V3_MIRROR_LEN],
+                );
+                img[HEADER_LEN + V3_BANK0_MIRROR_DST
+                    ..HEADER_LEN + V3_BANK0_MIRROR_DST + V3_MIRROR_LEN]
+                    .copy_from_slice(&mirror);
+                let _ = seal_container(&mut img, MagicClass::SpiFlash3cC3, V3_BANKED_CODE_LEN);
+                img
+            };
+
+        let mut v3b_no_osd_cap = make_v3b_with_mscf(CAP_HDMI_TX | CAP_S_SERIES);
+        let before_no_cap =
+            v3b_no_osd_cap[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN].to_vec();
+        let err_cap = patch_v3b_osd_slot0(&mut v3b_no_osd_cap, &new_slot0).unwrap_err();
+        assert!(
+            matches!(err_cap, ProtoError::InvalidMscf(ref msg) if msg.contains("CAP_OSD")),
+            "expected InvalidMscf(CAP_OSD), got {err_cap:?}"
+        );
+        assert_eq!(
+            &v3b_no_osd_cap[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN],
+            before_no_cap.as_slice()
+        );
+
+        let mut v3b_with_osd_cap = make_v3b_with_mscf(CAP_HDMI_TX | CAP_S_SERIES | CAP_OSD);
+        patch_v3b_osd_slot0(&mut v3b_with_osd_cap, &new_slot0).unwrap();
+        assert_eq!(
+            &v3b_with_osd_cap[OSD_SLOT0_OFFSET..OSD_SLOT0_OFFSET + OSD_LOGO_RAW_LEN],
+            &new_slot0
         );
     }
 

@@ -27,9 +27,9 @@ use crate::proto::ProtoError;
 use crate::proto::cfg::MscfTarget;
 use crate::proto::chip::{ChipFamily, ChipModel, is_hid_only_pid, pid_to_target_id};
 use crate::proto::image::{
-    ContainerKind, FlashImageInfo, HEADER_LEN, OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END,
-    OSD_SLOT1_OFFSET, OSD_SLOT1_PADDED_END, TRAILER_LEN, V2_MAX_CODE_LEN, V3_TRAILER_END,
-    parse_image, sha256_hex, validate_flash_image,
+    ContainerKind, FLASH_SERIAL_OFFSET_V2, FLASH_SERIAL_OFFSET_V3, FlashImageInfo, HEADER_LEN,
+    OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END, OSD_SLOT1_OFFSET, OSD_SLOT1_PADDED_END, TRAILER_LEN,
+    V2_MAX_CODE_LEN, V3_TRAILER_END, parse_image, sha256_hex, validate_flash_image,
 };
 use crate::proto::regs::{
     PIN_MUX_ALT_BIT, PIN_MUX_SPI_BIT, REG_PIN_MUX, SFR_P2, SFR_P3, SFR_SPIM_CFG, SFR_SPIM_CMD,
@@ -783,6 +783,64 @@ impl<T: Transport> Device<T> {
             }
         }
         Ok(FlashWriteMethod::Write1B)
+    }
+
+    /// Program `data` starting at `base_offset` using an already-verified write method.
+    fn write_flash_range_with_method(
+        &mut self,
+        base_offset: u32,
+        data: &[u8],
+        method: FlashWriteMethod,
+    ) -> Result<(), ChipError> {
+        let Some(first_non_ff) = data.iter().position(|&b| b != 0xFF) else {
+            return Ok(());
+        };
+        let last_non_ff = data
+            .iter()
+            .rposition(|&b| b != 0xFF)
+            .unwrap_or(first_non_ff);
+        let span = &data[first_non_ff..=last_non_ff];
+        let span_base = base_offset + first_non_ff as u32;
+
+        match method {
+            FlashWriteMethod::None => Ok(()),
+            FlashWriteMethod::BulkReport3 => {
+                let mut ofs = 0usize;
+                while ofs < span.len() {
+                    let chunk_len = (span.len() - ofs).min(BULK_CHUNK_MAX);
+                    self.bulk_write_chunk(span_base + ofs as u32, &span[ofs..ofs + chunk_len])?;
+                    ofs += chunk_len;
+                }
+                Ok(())
+            }
+            FlashWriteMethod::Write4B => {
+                let mut ofs = 0usize;
+                while ofs + 4 <= span.len() {
+                    let word: [u8; 4] = span[ofs..ofs + 4].try_into().map_err(|_| {
+                        ChipError::FlashOp("internal error: invalid 4-byte slice".into())
+                    })?;
+                    if word != [0xFF; 4] {
+                        self.write_flash_4(span_base + ofs as u32, word)?;
+                    }
+                    ofs += 4;
+                }
+                while ofs < span.len() {
+                    if span[ofs] != 0xFF {
+                        self.write_flash_1(span_base + ofs as u32, span[ofs])?;
+                    }
+                    ofs += 1;
+                }
+                Ok(())
+            }
+            FlashWriteMethod::Write1B => {
+                for (rel, &byte_val) in span.iter().enumerate() {
+                    if byte_val != 0xFF {
+                        self.write_flash_1(span_base + rel as u32, byte_val)?;
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Derive firmware container length from flash header bytes `0x00..0x2F` and V3b OSD slots.
@@ -2046,10 +2104,33 @@ where
         )));
     }
 
-    // Erase strictly ceil(len(image) / 4096) sectors so smaller V2 open images never touch
-    // sector 0xF000 where the per-unit 0x00FC40 serial lives, even against a 64 KiB backup.
+    // Erase strictly ceil(len(image) / 4096) sectors.
+    // - V2: when an image reaches sector 0xF000 (0x00F000..0x00FFFF) while staying <= 0x00FC40,
+    //   read-modify-preserve the non-0xFF tail in 0x00FC40..0x00FFFF across the erase.
+    // - V3: when an image reaches sector 0x18 (0x018000..0x018FFF) and the image does not supply
+    //   non-0xFF bytes in 0x018040..min(size, 0x019000) (V3a or V3b .bin, but NOT a full SPI
+    //   backup), read-modify-preserve 0x018040..0x018FFF AFTER SHA-256 verification.
     let max_sectors = (flash_size as usize) / SECTOR_SIZE;
     let num_sectors = img_info.size.div_ceil(SECTOR_SIZE).min(max_sectors);
+    let erase_end_offset = num_sectors * SECTOR_SIZE;
+    let preserve_v2_tail = dev.info().family == ChipFamily::V2
+        && erase_end_offset >= 0x10000
+        && (flash_size as usize) >= 0x10000
+        && img_info.size <= FLASH_SERIAL_OFFSET_V2;
+    let v2_tail_len = 0x10000usize - FLASH_SERIAL_OFFSET_V2;
+
+    const V3_SERIAL_SECTOR_END: usize = 0x19000;
+    let v3_serial_len = V3_SERIAL_SECTOR_END - FLASH_SERIAL_OFFSET_V3;
+    let v3_image_serial_blank = opts.image_bytes.len() <= FLASH_SERIAL_OFFSET_V3
+        || opts.image_bytes
+            [FLASH_SERIAL_OFFSET_V3..opts.image_bytes.len().min(V3_SERIAL_SECTOR_END)]
+            .iter()
+            .all(|&b| b == 0xFF);
+    let preserve_v3_serial = dev.info().family == ChipFamily::V3
+        && erase_end_offset >= V3_SERIAL_SECTOR_END
+        && (flash_size as usize) >= V3_SERIAL_SECTOR_END
+        && v3_image_serial_blank;
+
     let plan = FlashPlan {
         device_path: dev.info().usb.path.clone(),
         vid: dev.info().usb.vid,
@@ -2059,7 +2140,7 @@ where
         image_size: img_info.size,
         image_sha256: img_info.sha256.clone(),
         num_sectors,
-        erase_end_offset: num_sectors * SECTOR_SIZE,
+        erase_end_offset,
         flash_size,
     };
     on_event(FlashEvent::Log(format!(
@@ -2070,6 +2151,45 @@ where
     if !confirm_fn(&plan)? {
         return Err(ChipError::Aborted("aborted by user before erasing"));
     }
+
+    let preserved_v2_tail = if preserve_v2_tail {
+        let (tail_bytes, _tail_method, tail_warns) =
+            dev.read_flash_checked(FLASH_SERIAL_OFFSET_V2 as u32, v2_tail_len as u32, |_, _| {})?;
+        warnings.extend(tail_warns);
+        let non_ff_count = tail_bytes.iter().filter(|&&b| b != 0xFF).count();
+        if non_ff_count > 0 {
+            on_event(FlashEvent::Log(format!(
+                "Preserving {non_ff_count} non-0xFF byte(s) in V2 tail 0x{:06X}..0x00FFFF across sector 0xF000 erase.",
+                FLASH_SERIAL_OFFSET_V2
+            )));
+            Some(tail_bytes)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let preserved_v3_serial = if preserve_v3_serial {
+        let (serial_bytes, _ser_method, ser_warns) = dev.read_flash_checked(
+            FLASH_SERIAL_OFFSET_V3 as u32,
+            v3_serial_len as u32,
+            |_, _| {},
+        )?;
+        warnings.extend(ser_warns);
+        let non_ff_count = serial_bytes.iter().filter(|&&b| b != 0xFF).count();
+        if non_ff_count > 0 {
+            on_event(FlashEvent::Log(format!(
+                "Preserving {non_ff_count} non-0xFF byte(s) in V3 serial region 0x{:06X}..0x018FFF across sector 0x18 erase.",
+                FLASH_SERIAL_OFFSET_V3
+            )));
+            Some(serial_bytes)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     for idx in 0..num_sectors {
         dev.erase_sector_4k((idx * SECTOR_SIZE) as u32)?;
@@ -2085,6 +2205,10 @@ where
         img_info.size,
         write_method.as_str()
     )));
+
+    if let Some(ref tail_bytes) = preserved_v2_tail {
+        dev.write_flash_range_with_method(FLASH_SERIAL_OFFSET_V2 as u32, tail_bytes, write_method)?;
+    }
 
     let (readback, readback_method, rb_warns) =
         dev.read_flash_checked(0, img_info.size as u32, |done, total| {
@@ -2110,6 +2234,56 @@ where
             device_path: dev.info().usb.path.clone(),
             backup_hint: opts.verify_backup_label.clone(),
         });
+    }
+
+    if let Some(ref tail_bytes) = preserved_v2_tail {
+        let (tail_rb, _tail_rb_method, tail_rb_warns) =
+            dev.read_flash_checked(FLASH_SERIAL_OFFSET_V2 as u32, v2_tail_len as u32, |_, _| {})?;
+        warnings.extend(tail_rb_warns);
+        if tail_rb != *tail_bytes {
+            let diff_rel = (0..tail_bytes.len())
+                .find(|&i| tail_rb.get(i).copied() != Some(tail_bytes[i]))
+                .unwrap_or(0);
+            return Err(ChipError::FlashOp(format!(
+                "V2 tail restore verification failed at 0x{:06X} (expected 0x{:02X}, got 0x{:02X}); device left in recovery mode",
+                FLASH_SERIAL_OFFSET_V2 + diff_rel,
+                tail_bytes[diff_rel],
+                tail_rb.get(diff_rel).copied().unwrap_or(0xFF)
+            )));
+        }
+        on_event(FlashEvent::Log(format!(
+            "Restored and verified V2 tail at 0x{:06X}..0x00FFFF.",
+            FLASH_SERIAL_OFFSET_V2
+        )));
+    }
+
+    if let Some(ref v3_serial_bytes) = preserved_v3_serial {
+        dev.write_flash_range_with_method(
+            FLASH_SERIAL_OFFSET_V3 as u32,
+            v3_serial_bytes,
+            write_method,
+        )?;
+        let (serial_rb, _ser_rb_method, ser_rb_warns) = dev.read_flash_checked(
+            FLASH_SERIAL_OFFSET_V3 as u32,
+            v3_serial_len as u32,
+            |_, _| {},
+        )?;
+        warnings.extend(ser_rb_warns);
+        if serial_rb != *v3_serial_bytes {
+            let diff_rel = (0..v3_serial_bytes.len())
+                .find(|&i| serial_rb.get(i).copied() != Some(v3_serial_bytes[i]))
+                .unwrap_or(0);
+            return Err(ChipError::FlashOp(format!(
+                "V3 serial restore verification failed at 0x{:06X} (expected 0x{:02X}, got 0x{:02X}); device left in recovery mode",
+                FLASH_SERIAL_OFFSET_V3 + diff_rel,
+                v3_serial_bytes[diff_rel],
+                serial_rb.get(diff_rel).copied().unwrap_or(0xFF)
+            )));
+        }
+        on_event(FlashEvent::Log(format!(
+            "Restored and verified V3 serial region at 0x{:06X}..0x018FFF.",
+            FLASH_SERIAL_OFFSET_V3
+        )));
     }
 
     on_event(FlashEvent::Log(format!(

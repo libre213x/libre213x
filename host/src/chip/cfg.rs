@@ -17,9 +17,9 @@ use crate::hid::{Transport, TransportError, TransportKind};
 use crate::proto::ProtoError;
 use crate::proto::audio::{MixerMonitorSource, MixerParam, MixerState};
 use crate::proto::cfg::{
-    AspectMode, CfgKey, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody, MscfProfile,
-    MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TestgenMode, TxBlankRequest,
-    TxCtrlState, TxParam, TxVsifMode, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks,
+    AspectMode, CfgKey, EdidMode, EdidRuntimeAction, MSCF_BODY_LEN, MSCF_SCHEMA_VER, MscfBody,
+    MscfProfile, MscfSource, NvsAction, NvsErr, NvsState, OsdLiveAction, TX_BLANK_OPT_P21_BTN,
+    TestgenMode, TxBlankRequest, TxCtrlState, TxParam, XRAM_EDID_STAGE_LEN, edid_hold_ms_to_ticks,
     prepare_runtime_edid, validate_cfg_key_value,
 };
 use crate::proto::chip::ChipFamily;
@@ -292,6 +292,11 @@ impl<T: Transport> Device<T> {
                 "spdif_out_mode=true requires CAP_SPDIF_OUT in firmware build",
             ));
         }
+        if key == CfgKey::EdidMode && val != 0 && !info.caps.hdmi_tx {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "edid_mode=fallback requires CAP_HDMI_TX in firmware build",
+            ));
+        }
         if key == CfgKey::AspectMode && val != 0 && !info.caps.aspect_mode {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "aspect_mode=aspect/native requires CAP_ASPECT_MODE in firmware build",
@@ -336,6 +341,11 @@ impl<T: Transport> Device<T> {
         if profile.spdif_out_mode == Some(true) && !info.caps.spdif_out {
             return Err(ChipError::OpenCfgUnsupportedFeature(
                 "spdif_out_mode=true requires CAP_SPDIF_OUT in firmware build",
+            ));
+        }
+        if profile.edid_mode == Some(EdidMode::Fallback) && !info.caps.hdmi_tx {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "edid_mode=fallback requires CAP_HDMI_TX in firmware build",
             ));
         }
         if matches!(
@@ -887,17 +897,15 @@ impl<T: Transport> Device<T> {
                 "HDMI loop-out parameter requires HDMI TX hardware (CAP_HDMI_TX)",
             ));
         }
-        if info.caps.hdmi_tx && !info.caps.s_series {
-            if param == TxParam::AudSrc {
-                return Err(ChipError::OpenCfgUnsupportedFeature(
-                    "TX audio source replacement requires MS2131S S-series hardware",
-                ));
-            }
-            if param == TxParam::VsifMode && val == TxVsifMode::Passthrough.to_raw() {
-                return Err(ChipError::OpenCfgUnsupportedFeature(
-                    "raw VSIF passthrough requires S-series hardware",
-                ));
-            }
+        if !info.caps.s_series && param == TxParam::BlankOpts && (val & TX_BLANK_OPT_P21_BTN) != 0 {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "P2.1 privacy button requires S-series hardware (MS2130S/MS2131S)",
+            ));
+        }
+        if info.caps.hdmi_tx && !info.caps.s_series && param == TxParam::AudSrc {
+            return Err(ChipError::OpenCfgUnsupportedFeature(
+                "TX audio source replacement requires MS2131S S-series hardware",
+            ));
         }
         let req = cfg_tx_set_param_req(self.info.framing, param, val)?;
         let rep = self.transport.xfer8(&req)?;

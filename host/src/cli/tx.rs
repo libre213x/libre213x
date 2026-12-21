@@ -344,8 +344,21 @@ pub fn run_with_device<T: Transport>(
                 }
             };
 
+            let parsed_button = if let Some(ref btn_str) = button {
+                let btn_en = parse_bool_str("button", btn_str)
+                    .map_err(|e| CliError::usage(e.to_string()))?;
+                if btn_en && !is_s_series {
+                    return Err(CliError::operational(
+                        "P2.1 privacy button (--button on) requires S-series hardware (MS2130S/MS2131S)",
+                    ));
+                }
+                Some(btn_en)
+            } else {
+                None
+            };
+
             let need_opts = mute_audio || no_mute_audio || gcp_avmute || no_gcp_avmute;
-            let need_cur = need_opts || button.is_some();
+            let need_cur = need_opts || parsed_button.is_some();
             let cur = if need_cur {
                 Some(dev.read_tx_ctrl()?)
             } else {
@@ -386,9 +399,7 @@ pub fn run_with_device<T: Transport>(
                 None
             };
 
-            if let Some(ref btn_str) = button {
-                let btn_en = parse_bool_str("button", btn_str)
-                    .map_err(|e| CliError::usage(e.to_string()))?;
+            if let Some(btn_en) = parsed_button {
                 let c = cur.as_ref().ok_or_else(|| {
                     CliError::operational("internal error: missing TX control state")
                 })?;
@@ -824,14 +835,11 @@ mod tests {
             .is_err()
         );
 
-        // V2 MS2131 refuses S-series audio-src replacement and raw VSIF passthrough.
-        let mut dev31 = mock_ms2131();
-        assert!(
-            run_with_device(&mut dev31, TxCommand::AudioSrc { src: "mic".into() }, true).is_err()
-        );
+        // TX-less MS2130S rejects VSIF passthrough while V2 MS2131 allows VSIF passthrough
+        // and strip (and refuses S-series audio-src replacement).
         assert!(
             run_with_device(
-                &mut dev31,
+                &mut dev30s,
                 TxCommand::Vsif {
                     mode: "passthrough".into()
                 },
@@ -839,7 +847,24 @@ mod tests {
             )
             .is_err()
         );
-        // V2 MS2131 allows VSIF strip and HDR strip.
+
+        let mut dev31 = mock_ms2131();
+        assert!(
+            run_with_device(&mut dev31, TxCommand::AudioSrc { src: "mic".into() }, true).is_err()
+        );
+        run_with_device(
+            &mut dev31,
+            TxCommand::Vsif {
+                mode: "passthrough".into(),
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            dev31.read_tx_ctrl().unwrap().vsif_mode,
+            TxVsifMode::Passthrough
+        );
+        // V2 MS2131 also allows VSIF strip and HDR strip.
         run_with_device(
             &mut dev31,
             TxCommand::Vsif {
@@ -856,5 +881,62 @@ mod tests {
             true,
         )
         .unwrap();
+
+        // V2 MS2131 refuses P2.1 privacy button (--button on / TX_BLANK_OPT_P21_BTN)
+        // while allowing --button off; S-series allows --button on.
+        let err_btn = run_with_device(
+            &mut dev31,
+            TxCommand::Blank {
+                color: None,
+                scope: None,
+                cap_pattern: None,
+                mute_audio: false,
+                no_mute_audio: false,
+                gcp_avmute: false,
+                no_gcp_avmute: false,
+                button: Some("on".into()),
+            },
+            true,
+        )
+        .unwrap_err();
+        assert!(err_btn.message.contains("S-series"));
+        assert!(
+            dev31
+                .set_tx_param(TxParam::BlankOpts, TX_BLANK_OPT_P21_BTN)
+                .is_err()
+        );
+        run_with_device(
+            &mut dev31,
+            TxCommand::Blank {
+                color: None,
+                scope: None,
+                cap_pattern: None,
+                mute_audio: false,
+                no_mute_audio: false,
+                gcp_avmute: false,
+                no_gcp_avmute: false,
+                button: Some("off".into()),
+            },
+            true,
+        )
+        .unwrap();
+
+        let mut dev31s = mock_ms2131s();
+        run_with_device(
+            &mut dev31s,
+            TxCommand::Blank {
+                color: None,
+                scope: None,
+                cap_pattern: None,
+                mute_audio: false,
+                no_mute_audio: false,
+                gcp_avmute: false,
+                no_gcp_avmute: false,
+                button: Some("on".into()),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(dev31s.read_tx_ctrl().unwrap().p21_btn_en);
     }
 }
