@@ -3484,6 +3484,277 @@ fn check20_v2_1080p30_low_latency_genlock(
     Ok(())
 }
 
+fn check21_open_ms2130_issue26_720p_dvi_1080p50(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sym = |name: &str| -> Result<usize, EmuError> {
+        syms.get(name)
+            .map(|&v| v as usize)
+            .ok_or_else(|| EmuError::Assertion(format!("missing {name}")))
+    };
+    let sig_addr = sym("_signal_present")?;
+    let rx_st_addr = sym("_rx_state")?;
+    let vrun_addr = sym("_video_running")?;
+    let slive_addr = sym("_stream_live")?;
+    let vs_dirty_addr = sym("_vs_dirty")?;
+    let fps_addr = sym("_stream_fps")?;
+    let fmt_addr = sym("_cur_format")?;
+    let frm_addr = sym("_cur_frame")?;
+    let dwc_addr = sym("_dwc")?;
+    let ep5_flags_addr = dwc_addr + 5 * 8 + 4;
+    let ep7_flags_addr = dwc_addr + 7 * 8 + 4;
+
+    let is_locked = WaitCond::new(move |c: &C51, _m: &ChipModel| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let live_at = |want_fps: u8| {
+        WaitCond::new(move |c: &C51, _m: &ChipModel| {
+            c.x[vrun_addr] == 1
+                && c.x[slive_addr] == 1
+                && c.x[vs_dirty_addr] == 0
+                && c.x[fps_addr] == want_fps
+                && c.x[0xF120] == 0x89
+                && (c.x[0xF6E9] & 1) == 0
+        })
+    };
+
+    let m_720p_dvi = hdmi_mode("720p60_dvi")
+        .ok_or_else(|| EmuError::Assertion("missing 720p60_dvi fixture".into()))?
+        .with_overrides(false, &[(0xE09C, 0x0002_317E), (0xE160, 0x0006_1A87)]);
+    let ep83_clr_halt: [u8; 8] = [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00];
+    let ep83_get_st: [u8; 8] = [0x82, 0x00, 0x00, 0x00, 0x83, 0x00, 0x02, 0x00];
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_acr(0x80, 0x01, 74_250, 6144, 0),
+        HostStep::hdmi_raw_mode("720p5999_dvi", m_720p_dvi),
+        HostStep::hdmi_wait_cond("lock_dvi", is_locked, 3_000_000),
+        HostStep::control_in("uac_alt1", set_if_req(3, 1)),
+        HostStep::wait(40_000),
+        HostStep::ep5_nrdy(0x1000, 0),
+        HostStep::wait(40_000),
+        // Cold start: CLEAR_FEATURE(HALT) -> VS_COMMIT_CONTROL(YUY2 1920x1080@50)
+        HostStep::control_in("cold_clr_halt", ep83_clr_halt),
+        HostStep::snapshot("pre_cold_commit"),
+        uvc_set_step("cold_commit_50", 2, 0, 1, &make_vs_probe(1, 1, 200_000, 0)),
+        HostStep::control_in("get_commit_50", uvc_get(0x81, 2, 0, 1, 26, 0)),
+        HostStep::ep7_in(400_000),
+        HostStep::hdmi_wait_cond("wait_cold_50", live_at(50), 2_500_000),
+        HostStep::snapshot("cold_1080p50"),
+    ];
+    for idx in 1..=3usize {
+        script.push(HostStep::arm_event_trigger(
+            format!("xip_cold_{idx}"),
+            WaitCond::new(move |c, _| {
+                c.x[vrun_addr] == 1 && c.x[slive_addr] == 1 && c.x[0xF120] == 0x89
+            }),
+            vec![(7 << 1) | (2 << 6)],
+            1_000_000,
+        ));
+        script.push(HostStep::wait(30_000));
+    }
+    script.extend([
+        HostStep::control_in("ep83_st_cold", ep83_get_st),
+        HostStep::snapshot("cold_after_xip"),
+        // Switch to 1080p60 YUY2 via CLEAR_FEATURE(HALT) + VS_COMMIT_CONTROL
+        HostStep::control_in("sw60_clr_halt", ep83_clr_halt),
+        uvc_set_step("sw60_commit", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
+        HostStep::ep7_in(400_000),
+        HostStep::hdmi_wait_cond("wait_sw60", live_at(60), 2_500_000),
+        HostStep::snapshot("live_1080p60"),
+        // Hot mid-stream VS_COMMIT_CONTROL 1080p60 -> 1080p50 while EP7 TRANSFER_STARTED is set
+        uvc_set_step("hot_commit_50", 2, 0, 1, &make_vs_probe(1, 1, 200_000, 0)),
+        HostStep::hdmi_wait_cond("wait_hot_50", live_at(50), 2_500_000),
+        HostStep::arm_event_trigger(
+            "xip_hot_50",
+            WaitCond::new(move |c, _| {
+                c.x[vrun_addr] == 1 && c.x[slive_addr] == 1 && c.x[0xF120] == 0x89
+            }),
+            vec![(7 << 1) | (2 << 6)],
+            1_000_000,
+        ),
+        HostStep::wait(30_000),
+        HostStep::control_in("ep83_st_hot", ep83_get_st),
+        HostStep::snapshot("hot_1080p50"),
+        // Clean CLEAR_FEATURE(HALT) stop
+        HostStep::control_in("stop_clr_halt", ep83_clr_halt),
+        HostStep::wait(150_000),
+        HostStep::snapshot("stopped_i26"),
+    ]);
+
+    let mut opts = ProfileOptions::v2(4);
+    opts.cfg.track_xdata_writes = true;
+    opts.max_insns = Some(30_000_000);
+    let res = run_profile(code, flash_bytes, script, opts)?;
+    let m = &res.model;
+
+    let gc50 = expect_data(&res, "get_commit_50")?;
+    ensure!(
+        gc50[2] == 1 && gc50[3] == 1 && u32_le(gc50, 4) == 200_000 && u32_le(gc50, 18) == 4_147_200,
+        "{target} #26 commit_50 mismatch: fmt={} frm={} iv={} sz={}",
+        gc50[2],
+        gc50[3],
+        u32_le(gc50, 4),
+        u32_le(gc50, 18)
+    );
+    ensure!(
+        expect_data(&res, "ep83_st_cold")? == [0x00, 0x00]
+            && expect_data(&res, "ep83_st_hot")? == [0x00, 0x00],
+        "{target} #26 EP83 halted unexpectedly"
+    );
+
+    let x_cold = &res.snapshot("cold_1080p50")?.x[..];
+    let x_hot = &res.snapshot("hot_1080p50")?.x[..];
+    for (tag, x) in [("cold_1080p50", x_cold), ("hot_1080p50", x_hot)] {
+        ensure!(
+            x[fmt_addr] == 1 && x[frm_addr] == 1 && x[fps_addr] == 50,
+            "{target} #26 {tag} uvc state fmt={} frm={} fps={}",
+            x[fmt_addr],
+            x[frm_addr],
+            x[fps_addr]
+        );
+        ensure!(
+            (x[0xF038] & 0x02) == 0 && x[0xF039] == 0xB4,
+            "{target} #26 {tag} DVI Full RGB CSC mismatch: F038=0x{:02X} F039=0x{:02X}",
+            x[0xF038],
+            x[0xF039]
+        );
+        ensure!(
+            r16(x, 0xF604) == 1280
+                && r16(x, 0xF60C) == 720
+                && r16(x, 0xF606) == 1280
+                && r16(x, 0xF60E) == 720
+                && r16(x, 0xF660) == 1920
+                && r16(x, 0xF662) == 1080
+                && r16(x, 0xF65B) == 0x0AAB
+                && r16(x, 0xF65D) == 0x0AAB,
+            "{target} #26 {tag} scaler mismatch: in={}x{} win={}x{} disp={}x{} scale={:04X}/{:04X}",
+            r16(x, 0xF604),
+            r16(x, 0xF60C),
+            r16(x, 0xF606),
+            r16(x, 0xF60E),
+            r16(x, 0xF660),
+            r16(x, 0xF662),
+            r16(x, 0xF65B),
+            r16(x, 0xF65D)
+        );
+        ensure!(
+            x[0xF006] == 3
+                && r16(x, 0xF622) == 2133
+                && r16(x, 0xF624) == 1125
+                && x[0xD123] == 0x4A
+                && (x[0xD124] & 0x07) == 4,
+            "{target} #26 {tag} OTG/PLL2 mismatch: F006={} htot={} vtot={} D123=0x{:02X} D124=0x{:02X}",
+            x[0xF006],
+            r16(x, 0xF622),
+            r16(x, 0xF624),
+            x[0xD123],
+            x[0xD124]
+        );
+        ensure!(
+            r24(x, 0xF591) == 0x00_0000
+                && r24(x, 0xF584) == 0x0F_FFFF
+                && r24(x, 0xF594) == 0x10_0000
+                && r24(x, 0xF587) == 0x1F_FFFF
+                && r16(x, 0xF597) == 960
+                && r16(x, 0xF599) == 960
+                && (x[0xF58E] & 0x22) == 0x22
+                && (x[0xF582] & 0x80) == 0x80,
+            "{target} #26 {tag} double-buf FRC mismatch: w1={:06X}..{:06X} w2={:06X}..{:06X} F58E=0x{:02X} F582=0x{:02X}",
+            r24(x, 0xF591),
+            r24(x, 0xF584),
+            r24(x, 0xF594),
+            r24(x, 0xF587),
+            x[0xF58E],
+            x[0xF582]
+        );
+        ensure!(
+            x[0xF100] == 0x05
+                && r16(x, 0xF106) == 192
+                && x[0xD09D] == 0x00
+                && (x[0xF0B0] & 0x04) == 0x00
+                && (x[ep5_flags_addr] & 0x04) == 0x04,
+            "{target} #26 {tag} UAC inactive: F100=0x{:02X} F106={} D09D=0x{:02X} F0B0=0x{:02X} ep5=0x{:02X}",
+            x[0xF100],
+            r16(x, 0xF106),
+            x[0xD09D],
+            x[0xF0B0],
+            x[ep5_flags_addr]
+        );
+        ensure!(
+            x[0xF120] == 0x89 && (x[ep7_flags_addr] & 0x05) == 0x05,
+            "{target} #26 {tag} EP7 inactive: F120=0x{:02X} ep7=0x{:02X}",
+            x[0xF120],
+            x[ep7_flags_addr]
+        );
+    }
+
+    let s_cold_50 = res.snapshot("cold_1080p50")?;
+    let s_cold_xip = res.snapshot("cold_after_xip")?;
+    let cold_xip_upd = m.ep7_cmds[s_cold_50.ep7_cmd_count..s_cold_xip.ep7_cmd_count]
+        .iter()
+        .filter(|c| c.op == 7)
+        .count();
+    ensure!(
+        cold_xip_upd == 3 && s_cold_xip.ep7_xfer_active && s_cold_xip.x[0xF120] == 0x89,
+        "{target} #26 continuous XFERINPROGRESS re-arms failed: upd={cold_xip_upd}"
+    );
+    let s_live_60 = res.snapshot("live_1080p60")?;
+    ensure!(
+        s_live_60.x[fps_addr] == 60
+            && s_live_60.x[0xF006] == 2
+            && r16(&s_live_60.x[..], 0xF622) == 2370,
+        "{target} #26 live 1080p60 precondition mismatch"
+    );
+
+    let s_hot = res.snapshot("hot_1080p50")?;
+    let s_stop = res.snapshot("stopped_i26")?;
+    let stop_cmds = &m.ep7_cmds[s_hot.ep7_cmd_count..s_stop.ep7_cmd_count];
+    let stop_ops: Vec<u8> = stop_cmds.iter().map(|c| c.op).collect();
+    let pkt80 = m
+        .iso_pkt_writes
+        .iter()
+        .find(|&&(ic, v)| ic > stop_cmds[0].ic && ic < stop_cmds[1].ic && v == 0x80)
+        .map(|&(ic, _)| ic);
+    let ctl80 = m
+        .iso_ctl_writes
+        .iter()
+        .find(|&&(ic, v)| ic > stop_cmds[0].ic && ic < stop_cmds[1].ic && v == 0x80)
+        .map(|&(ic, _)| ic);
+    ensure!(
+        stop_ops == [8, 5, 6]
+            && stop_cmds[0].iso_ctl == 0x89
+            && stop_cmds[0].iso_pkt == 0x00
+            && stop_cmds[1].iso_ctl == 0x80
+            && matches!((pkt80, ctl80), (Some(p), Some(c)) if p < c)
+            && !s_stop.sblk_fifo_dirty
+            && s_stop.x[0xF120] == 0x80
+            && s_stop.x[0xF12A] == 0x00
+            && s_stop.x[vrun_addr] == 0
+            && s_stop.x[slive_addr] == 0,
+        "{target} #26 stop sequence failed: ops={stop_ops:?} dirty={} F120=0x{:02X} F12A=0x{:02X} vrun={}",
+        s_stop.sblk_fifo_dirty,
+        s_stop.x[0xF120],
+        s_stop.x[0xF12A],
+        s_stop.x[vrun_addr]
+    );
+    ensure!(
+        m.dwc3_violations.is_empty(),
+        "{target} #26 DWC3 violations: {:?}",
+        m.dwc3_violations
+    );
+
+    println!(
+        "PASS M3 Check 21 ({target} open-ms2130#26 720p59.99 DVI -> YUY2 1080p50 + UAC): sc_win=1280x720, out=1920x1080@50 div=4/htot=2133, 2-buf FRC, xip_upd={cold_xip_upd}, hot_sw+stop=OK"
+    );
+    Ok(())
+}
+
 pub fn run(args: &M3Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
         path: args.raw.clone(),
@@ -3519,6 +3790,7 @@ pub fn run(args: &M3Args) -> Result<(), EmuError> {
     check18_v2_1440p_genlock(&code, &flash_bytes, &syms, target)?;
     check19_v2_audio_sof_servo(&code, &flash_bytes, target)?;
     check20_v2_1080p30_low_latency_genlock(&code, &flash_bytes, &syms, target)?;
+    check21_open_ms2130_issue26_720p_dvi_1080p50(&code, &flash_bytes, &syms, target)?;
 
     println!("PASS flat emulator suite ({target})");
     Ok(())
