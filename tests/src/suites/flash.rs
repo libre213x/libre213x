@@ -1478,7 +1478,7 @@ fn test4_cold_reset_gating_and_sequence(
             )));
         }
 
-        // Fix 2: hold REG_USB_RST_CTL 0xF00B[1:0]=0 before Mask ROM handoff.
+        // Fix 2: hold REG_USB_RST_CTL 0xF00B[1:0]=0 after POR teardown, before Mask ROM handoff.
         let idx_f00b = tail[idx_spim_cfg_hi + 1..idx_ffff]
             .iter()
             .position(|e| {
@@ -1490,6 +1490,88 @@ fn test4_cold_reset_gating_and_sequence(
                     "{target} V2 missing REG_USB_RST_CTL 0xF00B[1:0]=0 before 0xFFFF=1"
                 ))
             })?;
+
+        // Verify DWC3/PHY teardown (SUSPHY=0 -> DCTL.CSFTRST) runs after disconnect
+        // and before 0xF00B[1:0]=0 drops DWC3 clocks.
+        let ic_disc = tail[idx_disc].icount;
+        let ic_f00b = tail[idx_f00b].icount;
+        let cold_wlog: Vec<_> = res
+            .model
+            .wlog
+            .iter()
+            .copied()
+            .filter(|&(ic, _, bus, _, _)| ic > ic_disc && ic < ic_f00b && bus == 'A')
+            .collect();
+        let pos_u3_clr = cold_wlog
+            .iter()
+            .position(|&(_, _, _, ad, val)| ad == 0xC2C0 && (val & (1 << 17)) == 0)
+            .ok_or_else(|| {
+                EmuError::Assertion(format!(
+                    "{target} V2 missing GUSB3PIPECTL0.SUSPHY=0 in cold-reset teardown"
+                ))
+            })?;
+        let pos_u2_clr = cold_wlog
+            .iter()
+            .position(|&(_, _, _, ad, val)| ad == 0xC200 && (val & (1 << 6)) == 0)
+            .ok_or_else(|| {
+                EmuError::Assertion(format!(
+                    "{target} V2 missing GUSB2PHYCFG0.SUSPHY=0 in cold-reset teardown"
+                ))
+            })?;
+        let pos_csft = cold_wlog
+            .iter()
+            .position(|&(_, _, _, ad, val)| ad == 0xC704 && (val & (1 << 30)) != 0)
+            .ok_or_else(|| {
+                EmuError::Assertion(format!(
+                    "{target} V2 missing DCTL.CSFTRST=1 in cold-reset teardown"
+                ))
+            })?;
+        if pos_csft <= pos_u3_clr || pos_csft <= pos_u2_clr {
+            return Err(EmuError::Assertion(format!(
+                "{target} V2 DCTL.CSFTRST ({pos_csft}) must follow SUSPHY=0 (u3={pos_u3_clr}, u2={pos_u2_clr})"
+            )));
+        }
+
+        // Verify PLL1 power-down and 0xF2xx POR wrapper restore precede 0xF00B[1:0]=0.
+        let pre_f00b = &tail[idx_spim_cfg_hi + 1..idx_f00b];
+        for (addr, mask, want_nonzero, desc) in [
+            (0xF005u16, 0x40u8, false, "SYS_GATE[6]=0"),
+            (0xF00Eu16, 0x04u8, false, "CLK_GATE[2]=0"),
+            (0xD110u16, 0x01u8, false, "PLL1_CTL[0]=0"),
+            (0xF028u16, 0x01u8, true, "SLOT_HOLD[0]=1"),
+            (0xF027u16, 0x01u8, false, "SLOT_PWR2[0]=0"),
+            (0xF026u16, 0x01u8, false, "SLOT_PWR1[0]=0"),
+        ] {
+            let ok = pre_f00b.iter().any(|e| match e.kind {
+                ColdResetEventKind::XdataWrite { addr: a, val } if a == addr => {
+                    ((val & mask) != 0) == want_nonzero
+                }
+                _ => false,
+            });
+            if !ok {
+                return Err(EmuError::Assertion(format!(
+                    "{target} V2 missing {desc} before 0xF00B[1:0]=0"
+                )));
+            }
+        }
+        for (addr, want_val) in [
+            (0xF215u16, 0x00u8),
+            (0xF21Bu16, 0x00u8),
+            (0xF20Eu16, 0x18u8),
+        ] {
+            let ok = pre_f00b.iter().any(|e| {
+                e.kind
+                    == ColdResetEventKind::XdataWrite {
+                        addr,
+                        val: want_val,
+                    }
+            });
+            if !ok {
+                return Err(EmuError::Assertion(format!(
+                    "{target} V2 missing 0x{addr:04X}=0x{want_val:02X} POR restore before 0xF00B[1:0]=0"
+                )));
+            }
+        }
 
         // Mask ROM handoff: 0xFF13=0 -> 0xFF12=0 -> 0xFF11=0 -> 0xFFFF=1.
         let idx_ff13 = tail[idx_f00b + 1..idx_ffff]

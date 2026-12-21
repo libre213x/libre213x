@@ -1147,9 +1147,29 @@ static const __code struct reg8_op dwc3_v2_tail_seq[] = {
 #endif
 };
 
-uint8_t dwc3_init(void)
+static uint8_t dwc3_core_soft_reset(void) MS_NONBANKED
 {
     uint16_t retries;
+
+    /* Clear PHY suspend bits before core soft reset (Linux drivers/usb/dwc3/core.c). */
+    dwc3_rmw32(DWC3_GUSB3PIPECTL0, DWC3_GUSB3PIPECTL_SUSPHY, 0UL);
+    dwc3_rmw32(DWC3_GUSB2PHYCFG0, DWC3_GUSB2PHYCFG_SUSPHY, 0UL);
+    dwc3_rmw32(DWC3_DCTL, 0UL, DWC3_DCTL_CSFTRST);
+    for (retries = 1000U; retries > 0U; retries--) {
+        if ((dwc3_read32(DWC3_DCTL) & DWC3_DCTL_CSFTRST) == 0UL)
+            break;
+        delay_units(1U);
+    }
+    return (retries == 0U) ? 1U : 0U;
+}
+
+void dwc3_cold_teardown(void)
+{
+    (void)dwc3_core_soft_reset();
+}
+
+uint8_t dwc3_init(void)
+{
     uint8_t i;
 
     /* Reset software state (preserve XRAM_REENUM_FLAG untouched). */
@@ -1162,16 +1182,7 @@ uint8_t dwc3_init(void)
     if (dwc.num_eps == 0U || dwc.num_eps > DWC3_MAX_EPS)
         dwc.num_eps = DWC3_MAX_EPS;
 
-    /* Clear PHY suspend bits before core soft reset (Linux drivers/usb/dwc3/core.c). */
-    dwc3_rmw32(DWC3_GUSB3PIPECTL0, DWC3_GUSB3PIPECTL_SUSPHY, 0UL);
-    dwc3_gusb2phycfg_set((uint16_t)DWC3_GUSB2PHYCFG_SUSPHY, 0U);
-    dwc3_rmw32(DWC3_DCTL, 0UL, DWC3_DCTL_CSFTRST);
-    for (retries = 1000U; retries > 0U; retries--) {
-        if ((dwc3_read32(DWC3_DCTL) & DWC3_DCTL_CSFTRST) == 0UL)
-            break;
-        delay_units(1U);
-    }
-    if (retries == 0U)
+    if (dwc3_core_soft_reset() != 0U)
         return 1U;
 
     for (i = 0U; i < (uint8_t)(sizeof(dwc3_v2_w16_ops) / sizeof(dwc3_v2_w16_ops[0])); i++)

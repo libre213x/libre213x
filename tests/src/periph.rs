@@ -3261,6 +3261,8 @@ impl ChipModel {
             0xD1 if is_full => {
                 if matches!(addr, 0xD140 | 0xD141) {
                     self.fracpll_writes.push((cpu.icount, addr, val));
+                } else if !is_s && addr == 0xD110 {
+                    self.record_cold_reset_event(cpu, ColdResetEventKind::XdataWrite { addr, val });
                 } else if is_s && addr == 0xD180 && (val & 0x07) == 0x07 {
                     // Powering down PLL2 drops the SDRAM PHY out of calibrated state.
                     cpu.x[0xF5C0] = 0x00;
@@ -3420,6 +3422,18 @@ impl ChipModel {
                         }
                         0xF00E => {
                             self.fracpll_writes.push((cpu.icount, addr, val));
+                            if !is_s {
+                                self.record_cold_reset_event(
+                                    cpu,
+                                    ColdResetEventKind::XdataWrite { addr, val },
+                                );
+                            }
+                        }
+                        0xF005 | 0xF026..=0xF028 if !is_s => {
+                            self.record_cold_reset_event(
+                                cpu,
+                                ColdResetEventKind::XdataWrite { addr, val },
+                            );
                         }
                         0xF054 => {
                             cpu.sfr[0x88] &= !0x20;
@@ -3506,8 +3520,12 @@ impl ChipModel {
                     }
                 }
             }
-            0xF2 if is_full && self.cfg.writable_flash && addr == 0xF21E => {
-                self.f21e_writes.push(val);
+            0xF2 if is_full && self.cfg.writable_flash => {
+                if addr == 0xF21E {
+                    self.f21e_writes.push(val);
+                } else if !is_s && matches!(addr, 0xF20E | 0xF215 | 0xF21B) {
+                    self.record_cold_reset_event(cpu, ColdResetEventKind::XdataWrite { addr, val });
+                }
             }
             0xF5 if is_full => {
                 // 0xF5CF[7]: SDRAM read-capture tap load pulse, 0xF5C0[0]: tap self-test.
@@ -4220,6 +4238,15 @@ mod tests {
         for _ in 0..4 {
             let _ = m.sfr_read(&mut cpu, 0xC9);
         }
+        m.xwrite(&mut cpu, 0xD110, 0x10);
+        m.xwrite(&mut cpu, 0xF005, 0x18);
+        m.xwrite(&mut cpu, 0xF00E, 0x00);
+        m.xwrite(&mut cpu, 0xF028, 0x1F);
+        m.xwrite(&mut cpu, 0xF027, 0x00);
+        m.xwrite(&mut cpu, 0xF026, 0x00);
+        m.xwrite(&mut cpu, 0xF215, 0x00);
+        m.xwrite(&mut cpu, 0xF21B, 0x00);
+        m.xwrite(&mut cpu, 0xF20E, 0x18);
         m.xwrite(&mut cpu, 0xF00B, 0xFC);
         m.xwrite(&mut cpu, 0xFF13, 0x00);
         m.xwrite(&mut cpu, 0xFF12, 0x00);
@@ -4252,6 +4279,42 @@ mod tests {
                 ColdResetEventKind::SpimDataDrain,
                 ColdResetEventKind::SpimDataDrain,
                 ColdResetEventKind::SpimDataDrain,
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xD110,
+                    val: 0x10,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF005,
+                    val: 0x18,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF00E,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF028,
+                    val: 0x1F,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF027,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF026,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF215,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF21B,
+                    val: 0x00,
+                },
+                ColdResetEventKind::XdataWrite {
+                    addr: 0xF20E,
+                    val: 0x18,
+                },
                 ColdResetEventKind::XdataWrite {
                     addr: 0xF00B,
                     val: 0xFC,

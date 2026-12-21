@@ -71,6 +71,18 @@ static const __code struct reg8_op cold_quiesce_seq[] = {
     REG8_SET(REG_CAP_HOLD_F050, 0x01U),
     REG8_W(XRAM_REENUM_FLAG, 0x00U),
     REG8_W(XRAM_BOOT_GUARD, 0x00U),
+#if !MS_IS_S_SERIES
+    REG8_CLR(REG_SYS_GATE, 0x40U),
+    REG8_CLR(REG_CLK_GATE, 0x04U),
+    REG8_CLR(REG_PLL1_BASE + PLL_OFF_CTL, 0x01U),
+    REG8_SET(REG_SLOT_HOLD, 0x01U),
+    REG8_CLR(REG_SLOT_PWR2, 0x01U),
+    REG8_CLR(REG_SLOT_PWR1, 0x01U),
+    REG8_W(REG_USB_GLUE_F215, 0x00U),
+    REG8_W(REG_USB_STARTUP_WIN, 0x00U),
+    REG8_W(REG_USB_PHY_F20E, 0x18U),
+    REG8_CLR(REG_USB_RST_CTL, 0x03U),
+#endif
 };
 
 static void chip_cold_reset(void) MS_NONBANKED
@@ -89,7 +101,6 @@ static void chip_cold_reset(void) MS_NONBANKED
     /* Quiesce dirty XDATA/MMIO peripherals that survive 8051 core-only reset. */
     TR0 = 0;
     TR1 = 0;
-    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) and flush stale RX FIFO
      * bytes (SPIM_CFG bit 6 toggle + 4x SPIM_DATA drain) before Mask ROM 0x03. */
@@ -101,14 +112,15 @@ static void chip_cold_reset(void) MS_NONBANKED
     delay_units(5U);
 
 #if MS_IS_S_SERIES
+    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
     /* Zero-gap atomic Mask ROM handoff from high HOME (COLD_RST >= 0x6000)
      * so SFR_FA = 0 never remaps Mask ROM over the running PC before SFR_FE = 1. */
     crt_bank0_select();
     crt_cold_reset_handoff();
 #else
-    /* Hold DWC3 + USB PHY in hardware reset (matching POR 0xF00B[1:0]==0) across
-     * V2 0xFFFF=1 MCU reset and next boot's board_init_usb_pll() PLL1 re-lock. */
-    XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x03U;
+    /* Reset DWC3/PHYs before gating 0xF00B[1:0]=0 and powering down PLL1. */
+    dwc3_cold_teardown();
+    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
     crt_cold_reset_handoff();
 #endif
     for (;;) {
@@ -309,15 +321,11 @@ void main(void)
                     uint8_t led = (uint8_t)(((signal_present == 0U) ? 0x80U : 0x00U)
                                 | (((XBYTE[REG_TX_STATUS] & 0x01U) == 0U) ? 0x40U : 0x00U)
                                 | ((video_running == 0U) ? 0x01U : 0x00U));
-                    uint8_t diff = led ^ led_prev;
-                    if (diff != 0U) {
+                    if (led != led_prev) {
                         led_prev = led;
-                        if ((diff & 0x80U) != 0U)
-                            P2_7 = (led & 0x80U) ? 1 : 0;
-                        if ((diff & 0x40U) != 0U)
-                            P2_6 = (led & 0x40U) ? 1 : 0;
-                        if ((diff & 0x01U) != 0U)
-                            P2_0 = (led & 0x01U) ? 1 : 0;
+                        P2_7 = (led & 0x80U) ? 1 : 0;
+                        P2_6 = (led & 0x40U) ? 1 : 0;
+                        P2_0 = (led & 0x01U) ? 1 : 0;
                     }
                 }
 #endif

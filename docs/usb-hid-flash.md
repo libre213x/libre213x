@@ -388,11 +388,11 @@ Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`), this sequence is accep
 
 #### Non-S V2 Atomic Mask ROM Cold Reset (`0xFC 0x5A 0xA5 0x3C`)
 
-Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode, this sequence reloads Mask ROM in ~1.2 s with no USB replug:
+Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode, this sequence performs a POR-equivalent teardown before invoking Mask ROM:
 
-1. **Disconnect DWC3 without `0xF21E` write**: Disconnect DWC3 without writing `0xF21E = 0x58` (which hangs V2 `0xFFFF = 0x01`). Hold `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) across `0xFFFF = 0x01`.
-2. **Clear PHY suspend**: Clear `GUSB3PIPECTL0` and `GUSB2PHYCFG0` `SUSPHY` before issuing `DCTL.CSFTRST`.
-3. **Drain SPI RX FIFO**: Drain 4 bytes from `SPIM_DATA`.
+1. **Mask interrupts, disconnect DWC3, and prepare SPI**: Disable `EA` and `IE`, disconnect DWC3, wait 400 ms (`spin2(200)` twice) without writing `0xF21E`, stop timers, run `spi_init()` to drain 4 bytes from `SPIM_DATA`, set `P2_2 = 1`, and wait `delay_units(5)`.
+2. **DWC3 and PHY soft reset (`dwc3_cold_teardown`)**: While DWC3 clocks remain active, clear `GUSB3PIPECTL0.SUSPHY` and `GUSB2PHYCFG0.SUSPHY`, then issue `DWC3_DCTL.CSFTRST` and poll until cleared.
+3. **Quiesce peripherals, power down PLL1, and restore POR wrapper state**: Stop timers/SDRAM/capture (`cold_quiesce_seq`), power down Integer `PLL1` (`0xF005[6] = 0`, `0xF00E[2] = 0`, `0xD110[0] = 0`, `0xF028[0] = 1`, `0xF027[0] = 0`, `0xF026[0] = 0`), restore USB wrapper POR defaults (`0xF215 = 0x00`, `0xF21B = 0x00`, `0xF20E = 0x18`), and hold `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) last.
 4. **Trigger Mask ROM reset from high `CODE`**: Run from `COLD_RST` after `XINIT` (`>= 0x4000`). Execute `0xFF13 = 0`, `0xFF12 = 0`, `0xFF11 = 0`, and `0xFFFF = 1`.
 
 ## Source Files
