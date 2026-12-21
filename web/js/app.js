@@ -24,7 +24,7 @@ import {
   triggerDownload,
 } from './ui_common.js';
 
-export { handleConnect, handleFileChange, state };
+export { handleConnect, handleFileChange, handleFlash, init, state };
 
 const $ = (id) => document.getElementById(id);
 

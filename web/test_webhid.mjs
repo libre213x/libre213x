@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  BULK_CHUNK_MAX,
   BULK_REPORT2_ID,
   BULK_REPORT_ID,
   CAP2_AUDIO_MIXER,
@@ -29,6 +30,7 @@ import {
   COLD_RESET_MAGIC,
   EDID_HEADER,
   Framing,
+  MACROSILICON_ROM_VID,
   MACROSILICON_VID,
   MIXER_DEF_ADC_VOL,
   MIXER_DEF_BALANCE,
@@ -102,6 +104,8 @@ import {
   encodeBulkFlashArm,
   encodeColdReset,
   encodeEraseSector,
+  encodeFlashSize,
+  encodeHidOnlySet,
   encodeMscfBody,
   encodeOpenCfgTxGet,
   encodeOpenCfgTxSetBlank,
@@ -158,6 +162,8 @@ import {
 import {
   handleConnect as flashHandleConnect,
   handleFileChange as flashHandleFileChange,
+  handleFlash as flashHandleFlash,
+  init as flashInit,
   state as flashState,
 } from './js/app.js';
 
@@ -194,9 +200,12 @@ import {
 
 import {
   Ms213xDevice,
+  WEBHID_FILTERS,
+  WEBHID_RECOVERY_FILTERS,
   WebHidTransport,
   extractFeaturePayload,
   inspectDeviceCollections,
+  requestMs213xDevice,
 } from './js/webhid.js';
 
 import {
@@ -3641,4 +3650,670 @@ test('webhid & app: stock 345f:0001 4095B Report 1 padding and empty recovery pi
     flashState.awaitingRecoveryReconnect = false;
     flashState.recoveryPickerEmpty = false;
   });
+});
+
+// =========================================================================
+// 7. OS-Specific Edge Cases, 4096 B Framing, V2/V3 Cold Reset, & App Flow
+// =========================================================================
+
+test('webhid linux: composite hidraw collection priority, missing vendor error, and device filters', async () => {
+  // Composite descriptor: standard HID (0x0001/0x000C) + secondary vendor (0xFF01) before 0xFF00.
+  const compositeDev = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x0001,
+    collections: [
+      { usagePage: 0x0001, usage: 0x0006, featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 8 }] }] },
+      { usagePage: 0x000C, usage: 0x0001, featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 4 }] }] },
+      {
+        usagePage: 0xFF01,
+        usage: 0x0002,
+        featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 8 }] }],
+      },
+      ...makeCollections({ numbered: true, report3Len: 4095 }),
+    ],
+  };
+  const info = inspectDeviceCollections(compositeDev);
+  assert.equal(info.usagePage, 0xFF00);
+  assert.equal(info.framing, Framing.NUMBERED_REPORT1);
+  assert.equal(info.hasReport2, true);
+  assert.equal(info.hasBulkReport3, true);
+  assert.equal(info.report3PayloadLen, 4095);
+
+  // Vendor usagePage 0xFF01 still accepted when 0xFF00 is absent.
+  const ff01Only = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x2130,
+    collections: [
+      { usagePage: 0x0001, usage: 0x0002, featureReports: [] },
+      {
+        usagePage: 0xFF01,
+        usage: 0x0001,
+        featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 8 }] }],
+      },
+    ],
+  };
+  const infoFf01 = inspectDeviceCollections(ff01Only);
+  assert.equal(infoFf01.usagePage, 0xFF01);
+  assert.equal(infoFf01.framing, Framing.UNNUMBERED_REPORT0);
+
+  // Missing vendor collection (>= 0xFF00) throws cleanly.
+  assert.throws(
+    () =>
+      inspectDeviceCollections({
+        vendorId: MACROSILICON_VID,
+        productId: 0x2133,
+        collections: [
+          { usagePage: 0x0001, usage: 0x0006, featureReports: [{ reportId: 1, items: [{ reportSize: 8, reportCount: 8 }] }] },
+          { usagePage: 0x000C, usage: 0x0001, featureReports: [] },
+        ],
+      }),
+    /No vendor HID collection/
+  );
+
+  // requestMs213xDevice prioritizes vendor collection (>= 0xFF00) over non-vendor interfaces.
+  const nonVendorEntry = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x2133,
+    collections: [{ usagePage: 0x0001, usage: 0x0006, featureReports: [] }],
+  };
+  const vendorEntry = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x2133,
+    collections: [
+      { usagePage: 0x0001, usage: 0x0006, featureReports: [] },
+      { usagePage: 0xFF00, usage: 0x0001, featureReports: [] },
+    ],
+  };
+  let seenFilters = null;
+  const picked = await requestMs213xDevice(WEBHID_FILTERS, {
+    hid: {
+      requestDevice: async ({ filters }) => {
+        seenFilters = filters;
+        return [nonVendorEntry, vendorEntry];
+      },
+    },
+  });
+  assert.equal(picked, vendorEntry);
+  assert.equal(seenFilters, WEBHID_FILTERS);
+
+  // Empty picker returns null, missing navigator.hid throws cleanly.
+  const none = await requestMs213xDevice(WEBHID_RECOVERY_FILTERS, {
+    hid: { requestDevice: async () => [] },
+  });
+  assert.equal(none, null);
+  await assert.rejects(() => requestMs213xDevice(WEBHID_FILTERS, {}), /Browser HID is not available/);
+
+  // Filter table coverage for normal, clone, recovery, and ROM VID:PIDs.
+  const hasPair = (list, vid, pid) => list.some((f) => f.vendorId === vid && f.productId === pid);
+  for (const [vid, pid] of [
+    [MACROSILICON_VID, 0x2130],
+    [MACROSILICON_VID, 0x2131],
+    [MACROSILICON_VID, 0x2132],
+    [MACROSILICON_VID, 0x2133],
+    [0x2B89, 0x5348],
+    [MACROSILICON_VID, 0x0001],
+    [MACROSILICON_ROM_VID, 0x2130],
+    [MACROSILICON_ROM_VID, 0x2131],
+  ]) {
+    assert.equal(hasPair(WEBHID_FILTERS, vid, pid), true, `WEBHID_FILTERS missing ${vid.toString(16)}:${pid.toString(16)}`);
+  }
+  for (const [vid, pid] of [
+    [MACROSILICON_VID, 0x0001],
+    [MACROSILICON_ROM_VID, 0x2130],
+    [MACROSILICON_ROM_VID, 0x2131],
+  ]) {
+    assert.equal(
+      hasPair(WEBHID_RECOVERY_FILTERS, vid, pid),
+      true,
+      `WEBHID_RECOVERY_FILTERS missing ${vid.toString(16)}:${pid.toString(16)}`
+    );
+  }
+  assert.equal(hasPair(WEBHID_RECOVERY_FILTERS, MACROSILICON_VID, 0x2133), false);
+});
+
+test('webhid macos: split 0xFF00 collections, non-byte-aligned items, and IOHIDDataView lengths', () => {
+  // Split vendor collections where Reports 1, 2, 3 live in separate 0xFF00 entries,
+  // with non-byte-aligned items (totalBits % 8 !== 0) ignored cleanly.
+  const macSplitDev = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x2133,
+    collections: [
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 1, items: [{ reportSize: 8, reportCount: 8 }] },
+          { reportId: 9, items: [{ reportSize: 1, reportCount: 3 }] },
+        ],
+      },
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 2, items: [{ reportSize: 8, reportCount: 63 }] },
+        ],
+      },
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 3, items: [{ reportSize: 8, reportCount: 4095 }] },
+          { reportId: 10, items: [{ reportSize: 3, reportCount: 5 }] },
+        ],
+      },
+    ],
+  };
+  const splitInfo = inspectDeviceCollections(macSplitDev);
+  assert.equal(splitInfo.framing, Framing.NUMBERED_REPORT1);
+  assert.equal(splitInfo.report1PayloadLen, 8);
+  assert.equal(splitInfo.hasReport2, true);
+  assert.equal(splitInfo.hasBulkReport3, true);
+  assert.equal(splitInfo.report3PayloadLen, 4095);
+
+  // Unnumbered Report 0 also ignores non-byte-aligned sibling items.
+  const macRep0 = inspectDeviceCollections({
+    vendorId: MACROSILICON_VID,
+    productId: 0x2130,
+    collections: [
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 0, items: [{ reportSize: 8, reportCount: 8 }] },
+          { reportId: 7, items: [{ reportSize: 5, reportCount: 3 }] },
+        ],
+      },
+    ],
+  });
+  assert.equal(macRep0.framing, Framing.UNNUMBERED_REPORT0);
+
+  // extractFeaturePayload across 8 B, 4095 B, and 4096 B declared lengths (prefixed, unprefixed, byte0=0x01, byteOffset).
+  for (const declaredLen of [8, 4095, 4096]) {
+    const prefixedBuf = new Uint8Array(declaredLen + 1);
+    prefixedBuf[0] = 0x01;
+    prefixedBuf.set([0xB5, 0x1F, 0xC0, 0xAA, 0xBB, 0xCC, 0xDD, 0x00], 1);
+    const rxPref = extractFeaturePayload(new DataView(prefixedBuf.buffer), 1, 8, declaredLen);
+    assert.deepEqual(Array.from(rxPref), [0xB5, 0x1F, 0xC0, 0xAA, 0xBB, 0xCC, 0xDD, 0x00]);
+
+    const backing = new Uint8Array(declaredLen + 16);
+    backing[4] = 0x01; // payload byte 0 === 0x01 must NOT be stripped when unprefixed!
+    backing.set([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], 4);
+    const unprefDv = new DataView(backing.buffer, 4, declaredLen);
+    const rxUnpref = extractFeaturePayload(unprefDv, 1, 8, declaredLen);
+    assert.deepEqual(Array.from(rxUnpref), [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+  }
+
+  // Truncated and misaligned buffers must throw explicitly.
+  assert.throws(() => extractFeaturePayload(null, 1, 8, 8), /Invalid DataView/);
+  assert.throws(
+    () => extractFeaturePayload(new DataView(new Uint8Array(7).buffer), 1, 8, 8),
+    /Short or misaligned/
+  );
+  assert.throws(
+    () => extractFeaturePayload(new DataView(new Uint8Array([0x02, 1, 2, 3, 4, 5, 6, 7, 8]).buffer), 1, 8, 8),
+    /Short or misaligned/
+  );
+  assert.throws(
+    () => extractFeaturePayload(new DataView(new Uint8Array(4094).buffer), 3, 4095, 4095),
+    /Short or misaligned/
+  );
+  assert.throws(
+    () => extractFeaturePayload(new DataView(new Uint8Array(4095).buffer), 3, 4096, 4096),
+    /Short or misaligned/
+  );
+});
+
+test('webhid windows: 4096 B Report Count padding, prefixed/unprefixed bulk R/W, and Report 0 refusal', async () => {
+  const win4096Dev = {
+    vendorId: MACROSILICON_VID,
+    productId: 0x0001,
+    opened: false,
+    collections: [
+      {
+        usagePage: 0xFF00,
+        usage: 0x0001,
+        featureReports: [
+          { reportId: 1, items: [{ reportSize: 8, reportCount: 4096 }] },
+          { reportId: 2, items: [{ reportSize: 8, reportCount: 63 }] },
+          { reportId: 3, items: [{ reportSize: 8, reportCount: 4096 }] },
+        ],
+      },
+    ],
+    sent: [],
+    nextReplyMode: 'prefixed4097',
+    bulkReadMode: 'unprefixed4096',
+    bulkBacking: new Uint8Array(4096).fill(0xFF),
+    async open() {
+      this.opened = true;
+    },
+    async close() {
+      this.opened = false;
+    },
+    async sendFeatureReport(rid, data) {
+      const copy = new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+      this.sent.push({ rid, data: copy });
+      if (rid === BULK_REPORT_ID) {
+        this.bulkBacking.set(copy.subarray(0, 4096), 0);
+      }
+    },
+    async receiveFeatureReport(rid) {
+      if (rid === 1) {
+        if (this.nextReplyMode === 'prefixed4097') {
+          const buf = new Uint8Array(4097);
+          buf[0] = 0x01;
+          buf.set([0xF4, 0x00, 0x04, 0x00, 0x00, 0, 0, 0], 1);
+          return new DataView(buf.buffer);
+        }
+        const buf = new Uint8Array(4096);
+        buf.set([0x01, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77], 0);
+        return new DataView(buf.buffer);
+      }
+      if (rid === BULK_REPORT_ID) {
+        if (this.bulkReadMode === 'prefixed4097') {
+          const buf = new Uint8Array(4097);
+          buf[0] = BULK_REPORT_ID;
+          buf.set(this.bulkBacking, 1);
+          return new DataView(buf.buffer);
+        }
+        return new DataView(this.bulkBacking.slice().buffer);
+      }
+      throw new Error(`Unexpected rid ${rid}`);
+    },
+  };
+
+  const info4096 = inspectDeviceCollections(win4096Dev);
+  assert.equal(info4096.framing, Framing.NUMBERED_REPORT1);
+  assert.equal(info4096.report1PayloadLen, 4096);
+  assert.equal(info4096.hasReport2, true);
+  assert.equal(info4096.hasBulkReport3, true);
+  assert.equal(info4096.report3PayloadLen, 4096);
+
+  const tr = new WebHidTransport(win4096Dev, info4096);
+  await tr.open();
+
+  // 0xF4 padded to 4096 B, reply 4097 B prefixed strips leading 0x01.
+  const f4 = encodeFlashSize();
+  const f4Rx = await tr.xfer8(f4);
+  assert.deepEqual(Array.from(f4Rx), [0xF4, 0x00, 0x04, 0x00, 0x00, 0, 0, 0]);
+  assert.equal(win4096Dev.sent[0].rid, 1);
+  assert.equal(win4096Dev.sent[0].data.length, 4096);
+  assert.deepEqual(Array.from(win4096Dev.sent[0].data.subarray(0, 8)), Array.from(f4));
+  assert.ok(win4096Dev.sent[0].data.subarray(8).every((b) => b === 0));
+
+  // Unprefixed 4096 B reply preserves byte 0 === 0x01.
+  win4096Dev.nextReplyMode = 'unprefixed4096';
+  const rxKeep01 = extractFeaturePayload(await win4096Dev.receiveFeatureReport(1), 1, 8, 4096);
+  assert.deepEqual(Array.from(rxKeep01), [0x01, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+
+  // 0xFC 0x01 and 0xFC 0x5A 0xA5 0x3C zero-padded to 4096 B.
+  const fcRec = encodeHidOnlySet(true);
+  await tr.sendFlashCmd(fcRec, ChipFamily.V3);
+  const fcSent = win4096Dev.sent.at(-1);
+  assert.equal(fcSent.data.length, 4096);
+  assert.deepEqual(Array.from(fcSent.data.subarray(0, 8)), Array.from(fcRec));
+  assert.ok(fcSent.data.subarray(8).every((b) => b === 0));
+
+  const fcCold = encodeColdReset();
+  await tr.sendFlashCmd(fcCold, ChipFamily.V3);
+  const coldSent = win4096Dev.sent.at(-1);
+  assert.equal(coldSent.data.length, 4096);
+  assert.deepEqual(Array.from(coldSent.data.subarray(0, 8)), Array.from(fcCold));
+  assert.ok(coldSent.data.subarray(8).every((b) => b === 0));
+
+  // bulkWriteFlashChunk pads 4095 B payload to 4096 B (byte 4095 === 0xFF) and pads 0xE7 arm to 4096 B.
+  const chunk4095 = new Uint8Array(BULK_CHUNK_MAX);
+  for (let i = 0; i < chunk4095.length; i++) {
+    chunk4095[i] = (i * 29 + 3) & 0xFF;
+  }
+  // Ensure byte 0 is 0x03 (=== BULK_REPORT_ID) to verify unprefixed 4096 B read does NOT strip it!
+  assert.equal(chunk4095[0], BULK_REPORT_ID);
+  await tr.bulkWriteFlashChunk(0x001000, chunk4095, ChipFamily.V3);
+  const armSent = win4096Dev.sent.at(-2);
+  const bulkSent = win4096Dev.sent.at(-1);
+  assert.equal(armSent.rid, 1);
+  assert.equal(armSent.data.length, 4096);
+  assert.equal(armSent.data[0], OP_BULK_FLASH_ARM);
+  assert.ok(armSent.data.subarray(8).every((b) => b === 0));
+  assert.equal(bulkSent.rid, BULK_REPORT_ID);
+  assert.equal(bulkSent.data.length, 4096);
+  assert.deepEqual(bulkSent.data.subarray(0, BULK_CHUNK_MAX), chunk4095);
+  assert.equal(bulkSent.data[BULK_CHUNK_MAX], 0xFF);
+
+  // bulkReadFlashChunk succeeds for both unprefixed 4096 B (with byte 0 === 0x03) and prefixed 4097 B.
+  win4096Dev.bulkReadMode = 'unprefixed4096';
+  const rbUnpref = await tr.bulkReadFlashChunk(0x001000, BULK_CHUNK_MAX);
+  assert.equal(rbUnpref.length, BULK_CHUNK_MAX);
+  assert.deepEqual(rbUnpref, chunk4095);
+
+  win4096Dev.bulkReadMode = 'prefixed4097';
+  const rbPref = await tr.bulkReadFlashChunk(0x001000, BULK_CHUNK_MAX);
+  assert.equal(rbPref.length, BULK_CHUNK_MAX);
+  assert.deepEqual(rbPref, chunk4095);
+  await tr.close();
+
+  // Report 0 strictly refused on V3 (345f:2132, 345f:2133, 2b89:5348) and 345f:0001 recovery.
+  const rd = encodeReadData(0xFF00);
+  const wr = encodeWriteData(0x2000, 0x00);
+  for (const [vid, pid] of [
+    [MACROSILICON_VID, 0x2132],
+    [MACROSILICON_VID, 0x2133],
+    [0x2B89, 0x5348],
+    [MACROSILICON_VID, 0x0001],
+  ]) {
+    assert.equal(isSSeriesPid(vid, pid), true);
+    assert.throws(
+      () => inspectDeviceCollections({ vendorId: vid, productId: pid, collections: makeCollections({ numbered: false }) }),
+      /Refusing unnumbered Report 0/
+    );
+    assert.throws(
+      () => validateReadOnlyReport(0x00, rd, vid, pid, Framing.UNNUMBERED_REPORT0),
+      /Refusing Report ID 0/
+    );
+    assert.throws(
+      () => validateFlashReport(0x00, wr, vid, pid, Framing.UNNUMBERED_REPORT0, ChipFamily.V3),
+      /Refusing Report ID 0/
+    );
+  }
+
+  // V2 Mask ROM PIDs (534d:2130, 534d:2131) work on numbered Report 1 and forbid cold reset on Report 0.
+  for (const pid of [0x2130, 0x2131]) {
+    const romInfo = inspectDeviceCollections({
+      vendorId: MACROSILICON_ROM_VID,
+      productId: pid,
+      collections: makeCollections({ numbered: true, report3Len: null }),
+    });
+    assert.equal(romInfo.framing, Framing.NUMBERED_REPORT1);
+    assert.throws(
+      () => validateFlashReport(0x00, encodeColdReset(), MACROSILICON_ROM_VID, pid, Framing.UNNUMBERED_REPORT0, ChipFamily.V2),
+      /Forbidden atomic cold reset/
+    );
+  }
+});
+
+test('flasher & app: V2/V3 coldReset guardrails, rebootAfterFlash fallback, and end-to-end reconnect UI flow', async () => {
+  const v2Caps = CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE;
+  const v3Caps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_UVC_XU | CAP_FLASH_SAVE | CAP_S_SERIES | CAP_OSD;
+
+  // 1. V2 recovery WITH CAP2_COLD_RESET -> rebootAfterFlash sends 0xFC 5A A5 3C, catches disconnect, closes.
+  const v2ColdMock = new MockHidDevice({
+    vid: MACROSILICON_VID,
+    pid: 0x0001,
+    family: ChipFamily.V2,
+    numbered: true,
+    report3Len: null,
+    openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps, cfgSource: 3, fwMajor: 0, fwMinor: 8 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 0 },
+    disconnectOnColdReset: true,
+  });
+  const v2ColdDev = await Ms213xDevice.openAndProbe(v2ColdMock);
+  assert.equal(v2ColdDev.supportsColdReset(), true);
+  const v2ColdRes = await rebootAfterFlash(v2ColdDev);
+  assert.equal(v2ColdRes.coldReset, true);
+  assert.equal(v2ColdRes.replugRequired, false);
+  assert.equal(v2ColdMock.coldResetCount, 1);
+  assert.equal(v2ColdMock.opened, false);
+
+  // 2. V2 recovery WITHOUT CAP2_COLD_RESET -> rebootAfterFlash falls back to 0xFC 00 + 0xB6 DD FF 5A.
+  const v2SoftMock = new MockHidDevice({
+    vid: MACROSILICON_VID,
+    pid: 0x0001,
+    family: ChipFamily.V2,
+    numbered: true,
+    report3Len: null,
+    openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps, cfgSource: 3, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: 0, fwPatch: 3 },
+  });
+  const v2SoftDev = await Ms213xDevice.openAndProbe(v2SoftMock);
+  assert.equal(v2SoftDev.supportsColdReset(), false);
+  const v2SoftRes = await rebootAfterFlash(v2SoftDev);
+  assert.equal(v2SoftRes.coldReset, false);
+  assert.equal(v2SoftRes.replugRequired, true);
+  assert.equal(v2SoftMock.coldResetCount, 0);
+  assert.equal(v2SoftMock.opened, false);
+  assert.equal(
+    v2SoftMock.txLog.some((t) => t.data[0] === OP_HID_ONLY_SET && t.data[1] === 0x00),
+    true
+  );
+  assert.equal(
+    v2SoftMock.txLog.some((t) => t.data[0] === OP_WRITE_DATA && t.data[1] === 0xDD && t.data[2] === 0xFF && t.data[3] === 0x5A),
+    true
+  );
+
+  // 3. coldReset() guardrails: non-recovery, V1, and Report 0 framing.
+  const v3NormalMock = new MockHidDevice({
+    vid: MACROSILICON_VID,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET },
+  });
+  const v3NormalDev = await Ms213xDevice.openAndProbe(v3NormalMock);
+  await assert.rejects(() => v3NormalDev.coldReset(), /only permitted in 345f:0001 recovery mode/);
+  await v3NormalDev.close();
+
+  const v1Mock = new MockHidDevice({
+    vid: MACROSILICON_ROM_VID,
+    pid: 0x2109,
+    family: ChipFamily.V1,
+    numbered: false,
+    report3Len: null,
+  });
+  v1Mock.xdata[0xFF00] = 0x00;
+  v1Mock.xdata[0xF800] = 0xA7;
+  v1Mock.xdata[0xF801] = 0x10;
+  v1Mock.xdata[0xF802] = 0x9A;
+  const v1Dev = await Ms213xDevice.openAndProbe(v1Mock);
+  await assert.rejects(() => v1Dev.coldReset(), /only supported on V2\/V3/);
+  await v1Dev.close();
+
+  const rep0RecMock = new MockHidDevice({
+    vid: MACROSILICON_ROM_VID,
+    pid: 0x2130,
+    family: ChipFamily.V2,
+    numbered: false,
+    report3Len: null,
+    openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps, cfgSource: 3 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET },
+  });
+  const rep0RecDev = await Ms213xDevice.openAndProbe(rep0RecMock);
+  await assert.rejects(() => rep0RecDev.coldReset(), /Forbidden atomic cold reset/);
+  await rep0RecDev.close();
+
+  // 4. End-to-end app.js state-machine flow driven via init() + DOM click handlers:
+  //    normal 0.7.3 -> backup + enterRecovery -> recovery 345f:0001 -> flash + cold reset -> normal 0.8.0.
+  const img073 = buildSyntheticImage({
+    v3: true,
+    withOsd: false,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: v3Caps, fwVer: [0, 7, 3] }),
+  });
+  const img080 = buildSyntheticImage({
+    v3: true,
+    withOsd: true,
+    mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: v3Caps, fwVer: [0, 8, 0] }),
+  });
+
+  const normal073 = new MockHidDevice({
+    vid: MACROSILICON_VID,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    flashSize: 256 * 1024,
+    initialFlash: img073,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 3 },
+  });
+  const rec073 = new MockHidDevice({
+    vid: MACROSILICON_VID,
+    pid: 0x0001,
+    family: ChipFamily.V3,
+    flashSize: 256 * 1024,
+    initialFlash: normal073.flash,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3, fwMajor: 0, fwMinor: 7 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 3 },
+  });
+  const normal080 = new MockHidDevice({
+    vid: MACROSILICON_VID,
+    pid: 0x2133,
+    family: ChipFamily.V3,
+    flashSize: 256 * 1024,
+    initialFlash: img080,
+    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, fwMajor: 0, fwMinor: 8 },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET, fwPatch: 0 },
+  });
+
+  const pickerQueue = [normal073, rec073, normal080];
+  const filterLog = [];
+  const downloads = [];
+  const prevDoc = globalThis.document;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevFetch = globalThis.fetch;
+  const prevCreateUrl = URL.createObjectURL;
+  const prevRevokeUrl = URL.revokeObjectURL;
+
+  const elems = new Map();
+  const makeDomEl = (id) => ({
+    id,
+    value: '',
+    max: 100,
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: '',
+    scrollTop: 0,
+    scrollHeight: 0,
+    options: [],
+    children: [],
+    listeners: new Map(),
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    },
+    async dispatch(type, ev = {}) {
+      for (const fn of this.listeners.get(type) || []) {
+        await fn(ev);
+      }
+    },
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    click() {
+      if (id === 'a' && this.download) downloads.push(this.download);
+    },
+    remove() {},
+  });
+  const getEl = (id) => {
+    if (!elems.has(id)) elems.set(id, makeDomEl(id));
+    return elems.get(id);
+  };
+
+  const hidListeners = new Map();
+  try {
+    globalThis.document = {
+      body: makeDomEl('body'),
+      getElementById: getEl,
+      querySelectorAll: () => [],
+      createElement: (tag) => makeDomEl(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    };
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    URL.createObjectURL = () => 'blob:mock';
+    URL.revokeObjectURL = () => {};
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Linux x86_64',
+        hid: {
+          addEventListener(type, fn) {
+            hidListeners.set(type, fn);
+          },
+          async requestDevice({ filters }) {
+            filterLog.push(filters);
+            return [pickerQueue.shift()];
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    flashState.device = null;
+    flashState.disconnectedDevice = null;
+    flashState.busy = false;
+    flashState.imageBytes = null;
+    flashState.imageName = null;
+    flashState.imageInfo = null;
+    flashState.imageError = null;
+    flashState.imageSource = null;
+    flashState.releaseIndex = null;
+    flashState.selectedRelease = null;
+    flashState.manifest = null;
+    flashState.loadingRelease = false;
+    flashState.awaitingRecoveryReconnect = false;
+    flashState.recoveryPickerEmpty = false;
+    flashState.pendingFlashAfterRecovery = false;
+    flashState.backupKey = null;
+
+    flashInit();
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Step A: Connect normal 0.7.3 device via #btn-connect.
+    await getEl('btn-connect').dispatch('click');
+    assert.equal(filterLog[0], WEBHID_FILTERS);
+    assert.ok(flashState.device);
+    assert.match(getEl('device-status').textContent, /libre213x v0\.7\.3/);
+    assert.equal(flashState.awaitingRecoveryReconnect, false);
+
+    // Step B: Select 0.8.0 image via #file-input (handler triggers async handleFileChange).
+    await getEl('file-input').dispatch('change', {
+      target: {
+        files: [{ name: 'ms2131s-0.8.0.bin', arrayBuffer: async () => img080.buffer.slice(0) }],
+      },
+    });
+    for (let i = 0; i < 20 && !flashState.imageInfo; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(flashState.imageInfo);
+    assert.equal(getEl('btn-flash').disabled, false);
+
+    // Step C: Click #btn-flash -> backup + 0xFC 0x01 -> awaitingRecoveryReconnect = true.
+    await getEl('btn-flash').dispatch('click');
+    assert.equal(downloads.length, 1);
+    assert.equal(normal073.recoveryEnterCount, 1);
+    assert.equal(flashState.device, null);
+    assert.equal(flashState.awaitingRecoveryReconnect, true);
+    assert.equal(flashState.pendingFlashAfterRecovery, true);
+    assert.equal(getEl('btn-connect').textContent, 'Reconnect recovery device');
+    assert.match(getEl('device-status').textContent, /Waiting for recovery device/);
+
+    // Step D: Click #btn-connect -> connects 345f:0001 -> auto-flashes + SHA-256 verifies + cold reset.
+    await getEl('btn-connect').dispatch('click');
+    assert.equal(filterLog[1], WEBHID_RECOVERY_FILTERS);
+    assert.equal(rec073.coldResetCount, 1);
+    assert.equal(flashState.device, null);
+    assert.equal(flashState.awaitingRecoveryReconnect, false);
+    assert.equal(flashState.pendingFlashAfterRecovery, false);
+    assert.equal(flashState.backupKey, null);
+    assert.equal(getEl('btn-connect').textContent, 'Connect');
+    assert.match(getEl('log').textContent, /Cold reset sent, booting new firmware/);
+
+    // Step E: Click #btn-connect -> reconnects normal 0.8.0 device cleanly.
+    await getEl('btn-connect').dispatch('click');
+    assert.equal(filterLog[2], WEBHID_FILTERS);
+    assert.ok(flashState.device);
+    assert.equal(flashState.awaitingRecoveryReconnect, false);
+    assert.equal(flashState.pendingFlashAfterRecovery, false);
+    assert.match(getEl('device-status').textContent, /libre213x v0\.8\.0/);
+
+    await flashState.device.close();
+    flashState.device = null;
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.fetch = prevFetch;
+    URL.createObjectURL = prevCreateUrl;
+    URL.revokeObjectURL = prevRevokeUrl;
+    if (prevNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
 });

@@ -422,7 +422,9 @@ export class WebHidTransport {
       try {
         const dv = await this.device.receiveFeatureReport(BULK_REPORT_ID);
         let raw;
-        if (dv.byteLength === verifiedLen + 1 && dv.getUint8(0) === BULK_REPORT_ID) {
+        if (dv.byteLength >= this.report3PayloadLen) {
+          raw = extractFeaturePayload(dv, BULK_REPORT_ID, this.report3PayloadLen);
+        } else if (dv.byteLength === verifiedLen + 1 && dv.getUint8(0) === BULK_REPORT_ID) {
           raw = new Uint8Array(dv.buffer, dv.byteOffset + 1, verifiedLen).slice();
         } else if (dv.byteLength === verifiedLen) {
           raw = new Uint8Array(dv.buffer, dv.byteOffset, verifiedLen).slice();
