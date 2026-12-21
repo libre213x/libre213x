@@ -1018,7 +1018,10 @@ pub fn build_dirty_hdmi20_edid_256() -> Vec<u8> {
 }
 
 pub fn build_dirty_svd_edid_256() -> Vec<u8> {
-    let blk0 = build_base_edid_block0(BaseEdidParams::default());
+    let mut blk0 = build_base_edid_block0(BaseEdidParams::default());
+    /* VIC 64 (SVD 192) is 100 Hz; keep Monitor Ranges >= 100 Hz for edid-decode. */
+    blk0[78] = 100;
+    let blk0 = edid_fix_checksum(blk0);
     let mut cta = [0u8; 128];
     cta[0..4].copy_from_slice(&[0x02, 0x03, 0x00, 0xF1]);
     let mut pos = 4usize;
