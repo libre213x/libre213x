@@ -9,7 +9,9 @@ extern __data uint8_t cpu_mhz;
 extern __bit hid_only;
 extern __bit reenum_pending;
 extern __bit recovery_mode;
+#if MS_IS_S_SERIES
 extern volatile __xdata uint8_t cold_reset_pending;
+#endif
 extern __xdata uint8_t boot_guard_armed;
 
 void delay_units(uint8_t n) MS_NONBANKED;

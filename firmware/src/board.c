@@ -7,7 +7,9 @@ __data uint8_t cpu_mhz = 24U;
 __bit hid_only = 0;
 __bit reenum_pending = 0;
 __bit recovery_mode = 0;
+#if MS_IS_S_SERIES
 volatile __xdata uint8_t cold_reset_pending = 0U;
+#endif
 __xdata uint8_t boot_guard_armed;
 
 void delay_units(uint8_t n) MS_NONBANKED

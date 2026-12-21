@@ -364,7 +364,7 @@ Sending `0xFC 0x01` soft-reenumerates the device into recovery mode (`345f:0001`
 ms213xtool flash write --in-recovery --no-backup-check --reboot <img.bin>
 ```
 
-`ms213xtool flash write --reboot` issues `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (both V2 and V3, ~1.0-1.2 s Mask ROM reload, no replug). Otherwise it runs soft `exit_hid_only()` and prompts for a USB replug. `ms213xtool flash dump` always uses soft `exit_hid_only()`.
+`ms213xtool flash write --reboot` issues `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (V3 S-series, ~1.0-1.2 s Mask ROM reload, no replug). Otherwise (including V2 non-S boards) it runs soft `exit_hid_only()` and prompts for a USB replug. `ms213xtool flash dump` always uses soft `exit_hid_only()`.
 
 #### Hard-Brick Rescue
 
@@ -386,14 +386,9 @@ Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`), this sequence is accep
 4. **Prepare SPI flash**: Run `spi_init()`, set `P2_2 = 1`, and wait `delay_units(5)` before Mask ROM `0x03` read.
 5. **Execute zero-gap Bank 0 handoff**: Run from high `HOME` (`COLD_RST` after `XINIT`, `>= 0x4000` and `< 0x7FD0`, outside the low Mask ROM window). Select Bank 0 (`crt_bank0_select()`, `SFR 0xFF = 0`) and set `CPU_CLK_SFR = 0x00` (24 MHz), followed by 4x `NOP()`. Execute `SFR_FA = 0x00` (Mask ROM remap) -> `SFR_FE = 0x01` (0 NOPs between `SFR_FA` and `SFR_FE`) -> infinite `NOP()` loop. Executing `SFR_FA = 0x00` inside low `CSEG` risks remapping Mask ROM under the running PC before `SFR_FE = 0x01` fetches.
 
-#### Non-S V2 Atomic Mask ROM Cold Reset (`0xFC 0x5A 0xA5 0x3C`)
+#### Non-S V2 Post-Flash Reboot
 
-Also advertised via `MS_CAP2_COLD_RESET` in V2 recovery mode, this sequence performs a POR-equivalent teardown before invoking Mask ROM:
-
-1. **Mask interrupts, disconnect DWC3, and prepare SPI**: Disable `EA` and `IE`, disconnect DWC3, wait 400 ms (`spin2(200)` twice) without writing `0xF21E`, stop timers, run `spi_init()` to drain 4 bytes from `SPIM_DATA`, set `P2_2 = 1`, and wait `delay_units(5)`.
-2. **DWC3 and PHY soft reset (`dwc3_cold_teardown`)**: While DWC3 clocks remain active, clear `GUSB3PIPECTL0.SUSPHY` and `GUSB2PHYCFG0.SUSPHY`, then issue `DWC3_DCTL.CSFTRST` and poll until cleared.
-3. **Quiesce peripherals, power down PLL1, and restore POR wrapper state**: Stop timers/SDRAM/capture (`cold_quiesce_seq`), power down Integer `PLL1` (`0xF005[6] = 0`, `0xF00E[2] = 0`, `0xD110[0] = 0`, `0xF028[0] = 1`, `0xF027[0] = 0`, `0xF026[0] = 0`), restore USB wrapper POR defaults (`0xF215 = 0x00`, `0xF21B = 0x00`, `0xF20E = 0x18`), and hold `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`) last.
-4. **Trigger Mask ROM reset from high `CODE`**: Run from `COLD_RST` after `XINIT` (`>= 0x4000`). Execute `0xFF13 = 0`, `0xFF12 = 0`, `0xFF11 = 0`, and `0xFFFF = 1`.
+V2 (`MS2130`/`MS2131`) does not advertise `MS_CAP2_COLD_RESET`: silicon testing showed that `0xFF11 = 0` followed by `0xFFFF = 1` after `0xFC 0x01` recovery re-enumerates into V2 Mask ROM (`534d:2130`) rather than reloading SPI flash into CODE SRAM. V2 firmware therefore ignores `0xFC 0x5A 0xA5 0x3C`, and host flashers cleanly run soft `exit_hid_only()` (`0xFC 0x00` + `0xB6 DD FF 5A`) and prompt for a USB replug to boot the new SPI image.
 
 ## Source Files
 

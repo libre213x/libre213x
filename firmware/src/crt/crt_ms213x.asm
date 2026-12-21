@@ -88,28 +88,3 @@ __mcs51_genXRAMCLEAR::
 ; under --norestartseqatomics; override with bare reti to avoid mcs51.lib pull.
 sdcc_atomic_maybe_rollback::
 	reti
-
-	.area COLD_RST (CODE)
-
-; Placed after XINIT (high CODE >= 0xC000) so XDATA 0xFF11 = 0
-; never remaps the low Mask ROM window over the running PC before XDATA 0xFFFF = 1.
-_crt_cold_reset_handoff::
-	mov	dptr,#0xFF13
-	clr	a
-	movx	@dptr,a			; REG_V2_CPU_CLK_SEL = 0 (24 MHz XTAL)
-	nop
-	nop
-	nop
-	nop
-	dec	dpl
-	movx	@dptr,a			; REG_V2_RST_CTL (0xFF12) = 0
-	dec	dpl
-	movx	@dptr,a			; REG_V2_BOOT_REMAP (0xFF11) = 0
-	nop
-	nop
-	mov	dptr,#0xFFFF
-	inc	a
-	movx	@dptr,a			; REG_V2_MCU_RESET (0xFFFF) = 1
-00005$:
-	nop
-	sjmp	00005$

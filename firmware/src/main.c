@@ -59,7 +59,6 @@ void usb_pulloff_wait(void) MS_NONBANKED
 
 #if MS_IS_S_SERIES
 extern void crt_bank0_select(void) MS_NONBANKED;
-#endif
 extern void crt_cold_reset_handoff(void) MS_NONBANKED;
 
 static const __code struct reg8_op cold_quiesce_seq[] = {
@@ -71,18 +70,6 @@ static const __code struct reg8_op cold_quiesce_seq[] = {
     REG8_SET(REG_CAP_HOLD_F050, 0x01U),
     REG8_W(XRAM_REENUM_FLAG, 0x00U),
     REG8_W(XRAM_BOOT_GUARD, 0x00U),
-#if !MS_IS_S_SERIES
-    REG8_CLR(REG_SYS_GATE, 0x40U),
-    REG8_CLR(REG_CLK_GATE, 0x04U),
-    REG8_CLR(REG_PLL1_BASE + PLL_OFF_CTL, 0x01U),
-    REG8_SET(REG_SLOT_HOLD, 0x01U),
-    REG8_CLR(REG_SLOT_PWR2, 0x01U),
-    REG8_CLR(REG_SLOT_PWR1, 0x01U),
-    REG8_W(REG_USB_GLUE_F215, 0x00U),
-    REG8_W(REG_USB_STARTUP_WIN, 0x00U),
-    REG8_W(REG_USB_PHY_F20E, 0x18U),
-    REG8_CLR(REG_USB_RST_CTL, 0x03U),
-#endif
 };
 
 static void chip_cold_reset(void) MS_NONBANKED
@@ -104,29 +91,21 @@ static void chip_cold_reset(void) MS_NONBANKED
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) and flush stale RX FIFO
      * bytes (SPIM_CFG bit 6 toggle + 4x SPIM_DATA drain) before Mask ROM 0x03. */
-#if MS_IS_S_SERIES
     SFR_8E = 0x01U;
-#endif
     spi_init();
     P2_2 = 1;
     delay_units(5U);
 
-#if MS_IS_S_SERIES
     reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
     /* Zero-gap atomic Mask ROM handoff from high HOME (COLD_RST >= 0x6000)
      * so SFR_FA = 0 never remaps Mask ROM over the running PC before SFR_FE = 1. */
     crt_bank0_select();
     crt_cold_reset_handoff();
-#else
-    /* Reset DWC3/PHYs before gating 0xF00B[1:0]=0 and powering down PLL1. */
-    dwc3_cold_teardown();
-    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
-    crt_cold_reset_handoff();
-#endif
     for (;;) {
         NOP();
     }
 }
+#endif
 
 #if !MS_BANKED
 static void usb_reenumerate(void) MS_NONBANKED
@@ -259,8 +238,10 @@ void main(void)
     EA = 1;
 
     for (;;) {
+#if MS_IS_S_SERIES
         if (cold_reset_pending != 0U)
             chip_cold_reset();
+#endif
         if (reenum_pending) {
             usb_reenumerate();
             idle_dropped = 0;
