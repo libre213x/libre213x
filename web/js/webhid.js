@@ -48,6 +48,7 @@ import {
   SPIM_CFG_ENABLE_MASK,
   SPIM_CMD_NEXT,
   SPIM_CTRL_BURST_MASK,
+  TX_BLANK_OPT_P21_BTN,
   TxParam,
   XRAM_EDID_SHADOW,
   XRAM_EDID_STAGE,
@@ -1102,9 +1103,6 @@ export class Ms213xDevice {
         `${key.name}=${val} requires firmware capability ${key.capRequired}`
       );
     }
-    if (key.v2Only && val !== 0 && info.caps.sSeries) {
-      throw new Error(`${key.name} is only supported on non-S (V2) firmware`);
-    }
     const rx = await this.transport.xfer8(encodeOpenCfgSetKey(keyId, val));
     const applied = decodeCfgSetKey(keyId, rx);
     if (this.liveCfgCache) {
@@ -1274,10 +1272,10 @@ export class Ms213xDevice {
       edidGate = 0;
     }
 
-    const hasLoopOut =
-      this.info.pid === 0x2131 ||
-      this.info.pid === 0x2133 ||
-      Boolean(this.info.openCfg && this.info.openCfg.caps.hdmiTx);
+    const hasLoopOut = this.info.openCfg
+      ? Boolean(this.info.openCfg.caps.hdmiTx)
+      : ((this.info.vid === MACROSILICON_VID || this.info.vid === MACROSILICON_ROM_VID) &&
+         (this.info.pid === 0x2131 || this.info.pid === 0x2133));
 
     if (this.info.openCfg) {
       const shadow = await this.readData(XRAM_EDID_SHADOW, XRAM_EDID_STAGE_LEN);
@@ -1527,12 +1525,12 @@ export class Ms213xDevice {
     if (!info.caps.hdmiTx && !capOnlyOk) {
       throw new Error('HDMI loop-out parameter requires HDMI TX hardware (CAP_HDMI_TX)');
     }
+    if (!info.caps.sSeries && paramId === TxParam.BLANK_OPTS && (val & TX_BLANK_OPT_P21_BTN) !== 0) {
+      throw new Error('P2.1 privacy button requires S-series hardware');
+    }
     if (info.caps.hdmiTx && !info.caps.sSeries) {
       if (paramId === TxParam.AUD_SRC) {
         throw new Error('TX audio source replacement requires MS2131S S-series hardware');
-      }
-      if (paramId === TxParam.VSIF_MODE && val === 1) {
-        throw new Error('Raw VSIF passthrough requires S-series hardware');
       }
     }
     const rx = await this.transport.xfer8(encodeOpenCfgTxSetParam(paramId, val));

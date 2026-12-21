@@ -15,6 +15,8 @@ import {
   toHex,
 } from './proto.js';
 import {
+  FLASH_SERIAL_OFFSET_V2,
+  FLASH_SERIAL_OFFSET_V3,
   HEADER_LEN,
   MagicClass,
   OSD_SLOT0_OFFSET,
@@ -490,6 +492,55 @@ export async function writeFlashData(
   return FlashWriteMethod.WRITE_1B;
 }
 
+// Program `data` starting at `baseOffset` using an already-verified write method.
+async function writeFlashRangeWithMethod(device, baseOffset, data, writeMethod) {
+  let firstNonFF = -1;
+  let lastNonFF = -1;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i] !== 0xFF) {
+      if (firstNonFF < 0) firstNonFF = i;
+      lastNonFF = i;
+    }
+  }
+  if (firstNonFF < 0 || writeMethod === FlashWriteMethod.NONE) return;
+
+  const span = data.subarray(firstNonFF, lastNonFF + 1);
+  const spanBase = baseOffset + firstNonFF;
+
+  if (writeMethod === FlashWriteMethod.BULK_REPORT3) {
+    let ofs = 0;
+    while (ofs < span.length) {
+      const chunkLen = Math.min(span.length - ofs, BULK_CHUNK_MAX);
+      await device.bulkWriteFlashChunkUnchecked(spanBase + ofs, span.subarray(ofs, ofs + chunkLen));
+      ofs += chunkLen;
+    }
+    return;
+  }
+
+  if (writeMethod === FlashWriteMethod.WRITE_4B) {
+    let ofs = 0;
+    while (ofs + 4 <= span.length) {
+      if (!allFF(span, ofs, ofs + 4)) {
+        await device.writeFlash4(spanBase + ofs, span.subarray(ofs, ofs + 4));
+      }
+      ofs += 4;
+    }
+    while (ofs < span.length) {
+      if (span[ofs] !== 0xFF) {
+        await device.writeFlash1(spanBase + ofs, span[ofs]);
+      }
+      ofs += 1;
+    }
+    return;
+  }
+
+  for (let rel = 0; rel < span.length; rel++) {
+    if (span[rel] !== 0xFF) {
+      await device.writeFlash1(spanBase + rel, span[rel]);
+    }
+  }
+}
+
 // Full guarded flash workflow (requires recovery mode + completed/confirmed backup).
 export async function flashImage(
   device,
@@ -543,11 +594,71 @@ export async function flashImage(
     throw new Error(`Image size (${imgInfo.size} B) exceeds SPI flash capacity (${flashSize} B)`);
   }
 
-  // Erase strictly ceil(len / 4096) sectors so V2 0x00FC40 serial, V2/V3 NVS,
-  // and unused V3b OSD sectors remain untouched.
+  // Erase strictly ceil(len / 4096) sectors.
+  // - V2: when an image reaches sector 0xF000 (0x00F000..0x00FFFF) while staying <= 0x00FC40,
+  //   preserve non-0xFF bytes in 0x00FC40..0x00FFFF across the erase.
+  // - V3: when an image reaches sector 0x18 (0x018000..0x018FFF) and either ends <= 0x018040
+  //   or has all-0xFF padding across 0x018040..min(len, 0x019000), capture 0x018040..0x018FFF
+  //   before erase, SHA-256 verify 0..len FIRST, then restore non-0xFF tail and readback-verify.
   const maxSectors = Math.floor(flashSize / SECTOR_SIZE);
   const numSectors = Math.min(Math.ceil(imgInfo.size / SECTOR_SIZE), maxSectors);
   const eraseEnd = numSectors * SECTOR_SIZE;
+  const preserveV2Tail =
+    device.info.family === ChipFamily.V2 &&
+    eraseEnd >= 0x10000 &&
+    flashSize >= 0x10000 &&
+    imgInfo.size <= FLASH_SERIAL_OFFSET_V2;
+  const v2TailLen = 0x10000 - FLASH_SERIAL_OFFSET_V2;
+
+  let preservedV2Tail = null;
+  if (preserveV2Tail) {
+    const { bytes: tailBytes, warnings: tailWarnings } = await readFlashChecked(
+      device,
+      FLASH_SERIAL_OFFSET_V2,
+      v2TailLen
+    );
+    warnings.push(...tailWarnings);
+    let nonFF = 0;
+    for (let i = 0; i < tailBytes.length; i++) {
+      if (tailBytes[i] !== 0xFF) nonFF += 1;
+    }
+    if (nonFF > 0) {
+      preservedV2Tail = tailBytes;
+      log(
+        `Preserving ${nonFF} non-0xFF byte(s) in V2 tail 0x${toHex(FLASH_SERIAL_OFFSET_V2, 6)}..0x00FFFF across sector 0xF000 erase.`
+      );
+    }
+  }
+
+  const v3Sector18End = 0x019000;
+  const v3TailLen = v3Sector18End - FLASH_SERIAL_OFFSET_V3;
+  const preserveV3Tail =
+    device.info.family === ChipFamily.V3 &&
+    eraseEnd >= v3Sector18End &&
+    flashSize >= v3Sector18End &&
+    (imgInfo.size <= FLASH_SERIAL_OFFSET_V3 ||
+      allFF(data, FLASH_SERIAL_OFFSET_V3, Math.min(imgInfo.size, v3Sector18End)));
+
+  let preservedV3Tail = null;
+  if (preserveV3Tail) {
+    const { bytes: tailBytes, warnings: tailWarnings } = await readFlashChecked(
+      device,
+      FLASH_SERIAL_OFFSET_V3,
+      v3TailLen
+    );
+    warnings.push(...tailWarnings);
+    let nonFF = 0;
+    for (let i = 0; i < tailBytes.length; i++) {
+      if (tailBytes[i] !== 0xFF) nonFF += 1;
+    }
+    if (nonFF > 0) {
+      preservedV3Tail = tailBytes;
+      log(
+        `Preserving ${nonFF} non-0xFF byte(s) in V3 tail 0x${toHex(FLASH_SERIAL_OFFSET_V3, 6)}..0x018FFF across sector 0x18 erase.`
+      );
+    }
+  }
+
   log(
     `Erasing ${numSectors} x 4 KiB sectors (0x000000..0x${toHex(eraseEnd, 6)}) via 0xFB...`
   );
@@ -567,6 +678,10 @@ export async function flashImage(
 
   const writeMethod = await writeFlashData(device, data, { writeMode, onProgress, onLog });
   log(`Programmed ${imgInfo.size} bytes via ${writeMethod}.`);
+
+  if (preservedV2Tail) {
+    await writeFlashRangeWithMethod(device, FLASH_SERIAL_OFFSET_V2, preservedV2Tail, writeMethod);
+  }
 
   log(`Verifying ${imgInfo.size} bytes via full readback SHA-256...`);
   const { bytes: readback, method: readbackMethod, warnings: rbWarnings } = await readFlashChecked(
@@ -599,6 +714,55 @@ export async function flashImage(
     err.actualSha256 = readbackSha;
     err.firstDiffOffset = firstDiff;
     throw err;
+  }
+
+  if (preservedV2Tail) {
+    const { bytes: tailRb, warnings: tailRbWarnings } = await readFlashChecked(
+      device,
+      FLASH_SERIAL_OFFSET_V2,
+      v2TailLen
+    );
+    warnings.push(...tailRbWarnings);
+    if (!bytesEqual(tailRb, preservedV2Tail, preservedV2Tail.length)) {
+      let diffRel = 0;
+      for (let i = 0; i < preservedV2Tail.length; i++) {
+        if (tailRb[i] !== preservedV2Tail[i]) {
+          diffRel = i;
+          break;
+        }
+      }
+      const err = new Error(
+        `V2 tail restore verification failed at 0x${toHex(FLASH_SERIAL_OFFSET_V2 + diffRel, 6)} (expected 0x${toHex(preservedV2Tail[diffRel], 2)}, got 0x${toHex(tailRb[diffRel], 2)}). Device left in recovery mode.`
+      );
+      err.code = 'READBACK_MISMATCH';
+      throw err;
+    }
+    log(`Restored and verified V2 tail at 0x${toHex(FLASH_SERIAL_OFFSET_V2, 6)}..0x00FFFF.`);
+  }
+
+  if (preservedV3Tail) {
+    await writeFlashRangeWithMethod(device, FLASH_SERIAL_OFFSET_V3, preservedV3Tail, writeMethod);
+    const { bytes: tailRb, warnings: tailRbWarnings } = await readFlashChecked(
+      device,
+      FLASH_SERIAL_OFFSET_V3,
+      v3TailLen
+    );
+    warnings.push(...tailRbWarnings);
+    if (!bytesEqual(tailRb, preservedV3Tail, preservedV3Tail.length)) {
+      let diffRel = 0;
+      for (let i = 0; i < preservedV3Tail.length; i++) {
+        if (tailRb[i] !== preservedV3Tail[i]) {
+          diffRel = i;
+          break;
+        }
+      }
+      const err = new Error(
+        `V3 tail restore verification failed at 0x${toHex(FLASH_SERIAL_OFFSET_V3 + diffRel, 6)} (expected 0x${toHex(preservedV3Tail[diffRel], 2)}, got 0x${toHex(tailRb[diffRel], 2)}). Device left in recovery mode.`
+      );
+      err.code = 'READBACK_MISMATCH';
+      throw err;
+    }
+    log(`Restored and verified V3 tail at 0x${toHex(FLASH_SERIAL_OFFSET_V3, 6)}..0x018FFF.`);
   }
 
   log(`FLASH VERIFIED: 100% SHA-256 match (${readbackSha}) via ${readbackMethod}.`);

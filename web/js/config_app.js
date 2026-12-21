@@ -15,6 +15,7 @@ import {
   bytesToHex,
   getPartialPrivacyWarning,
   getPrivacyScope,
+  matchingCapPatternForRgb,
   parseEdid,
   prepareRuntimeEdid,
   toHex,
@@ -48,6 +49,7 @@ export {
   handleEdidFile,
   handlePresetApply,
   handleTxBlank,
+  init,
   state,
   updatePresetPreview,
 };
@@ -197,6 +199,7 @@ function updateUI() {
   secCfg.disabled = !writableOpen || state.busy;
   if (openCfg) {
     $('cfg-spdif_out_mode').disabled = !openCfg.caps.spdifOut || !writableOpen || state.busy;
+    $('cfg-edid_mode').disabled = !openCfg.caps.hdmiTx || !writableOpen || state.busy;
     $('cfg-aspect_mode').disabled = !openCfg.caps.aspectMode || !writableOpen || state.busy;
     $('cfg-rgb_limit').disabled = !writableOpen || state.busy;
     $('btn-nvs-save').disabled = !openCfg.caps.flashSave || !writableOpen || state.busy;
@@ -240,10 +243,16 @@ function updateUI() {
     }
     const audSrcSel = $('tx-aud-src');
     if (audSrcSel) audSrcSel.disabled = !hasHdmiTx || !isSSeries || !writableOpen || state.busy;
+    const p21BtnEl = $('tx-p21-btn');
+    if (p21BtnEl) {
+      p21BtnEl.disabled = !hasTxCtrl || !isSSeries || !writableOpen || state.busy;
+      if (openCfg && !isSSeries) p21BtnEl.checked = false;
+    }
     const vsifSel = $('tx-vsif-mode');
     if (vsifSel) {
+      vsifSel.disabled = !hasHdmiTx || !writableOpen || state.busy;
       for (const opt of vsifSel.options) {
-        opt.disabled = Number(opt.value) === 1 && !isSSeries;
+        opt.disabled = false;
       }
     }
   }
@@ -607,7 +616,6 @@ async function handleCfgApply() {
     let changed = 0;
     for (const key of CFG_KEYS) {
       if (key.capRequired && !openCfg.caps[key.capRequired]) continue;
-      if (key.v2Only && openCfg.caps.sSeries) continue;
       const el = $(`cfg-${key.name}`);
       if (!el) continue;
       const val = parseInt(el.value, 10);
@@ -662,11 +670,12 @@ async function handleTxBlank(enable) {
   if (!dev || !dev.info.openCfg) return;
   await withBusy(async () => {
     const hasHdmiTx = Boolean(dev.info.openCfg.caps.hdmiTx);
+    const isSSeries = Boolean(dev.info.openCfg.caps.sSeries);
     const scope = $('tx-scope') ? $('tx-scope').value : 'both';
     const capPat = $('tx-cap-pattern') ? parseInt($('tx-cap-pattern').value, 10) : 0x04;
     const muteAud = Boolean($('tx-blank-mute-aud') && $('tx-blank-mute-aud').checked);
     const gcpAvmute = Boolean($('tx-blank-gcp-avmute') && $('tx-blank-gcp-avmute').checked);
-    const p21Btn = Boolean($('tx-p21-btn') && $('tx-p21-btn').checked);
+    const p21Btn = isSSeries && Boolean($('tx-p21-btn') && $('tx-p21-btn').checked);
     const rgb = $('tx-blank-color') ? hexToRgb($('tx-blank-color').value) : [0xFF, 0xFF, 0xFF];
 
     await dev.setTxParam(TxParam.CAP_PATTERN, capPat);
@@ -716,16 +725,13 @@ async function handleTxApply() {
     let bo = 0;
     if ($('tx-blank-mute-aud').checked) bo |= TX_BLANK_OPT_MUTE_AUD;
     if ($('tx-blank-gcp-avmute').checked) bo |= TX_BLANK_OPT_GCP_AVMUTE;
-    if ($('tx-p21-btn').checked) bo |= TX_BLANK_OPT_P21_BTN;
+    if (isSSeries && $('tx-p21-btn').checked) bo |= TX_BLANK_OPT_P21_BTN;
     await dev.setTxParam(TxParam.BLANK_OPTS, bo);
 
     if (hasHdmiTx) {
       await dev.setTxParam(TxParam.OUT_MODE, parseInt($('tx-out-mode').value, 10));
       await dev.setTxParam(TxParam.HDR_MODE, parseInt($('tx-hdr-mode').value, 10));
-      const vsifVal = parseInt($('tx-vsif-mode').value, 10);
-      if (isSSeries || vsifVal !== 1) {
-        await dev.setTxParam(TxParam.VSIF_MODE, vsifVal);
-      }
+      await dev.setTxParam(TxParam.VSIF_MODE, parseInt($('tx-vsif-mode').value, 10));
       await dev.setTxParam(TxParam.AVMUTE, $('tx-avmute').checked ? 1 : 0);
       await dev.setTxParam(TxParam.AUTO_AVMUTE, $('tx-auto-avmute').checked ? 1 : 0);
       if (isSSeries) {
@@ -1067,17 +1073,25 @@ function init() {
 
   safeBind('btn-tx-blank', 'click', () => handleTxBlank(true));
   safeBind('btn-tx-unblank', 'click', () => handleTxBlank(false));
+  const syncCapPatternFromColor = (hex) => {
+    const pat = matchingCapPatternForRgb(hex);
+    if (pat !== null && $('tx-cap-pattern')) {
+      $('tx-cap-pattern').value = String(pat);
+    }
+  };
+  safeBind('tx-blank-color', 'input', (ev) => syncCapPatternFromColor(ev.target.value));
+  safeBind('tx-blank-color', 'change', (ev) => syncCapPatternFromColor(ev.target.value));
   safeBind('btn-tx-color-white', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#ffffff';
-    if ($('tx-cap-pattern')) $('tx-cap-pattern').value = '4';
+    syncCapPatternFromColor('#ffffff');
   });
   safeBind('btn-tx-color-black', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#000000';
-    if ($('tx-cap-pattern')) $('tx-cap-pattern').value = '17';
+    syncCapPatternFromColor('#000000');
   });
   safeBind('btn-tx-color-blue', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#0000ff';
-    if ($('tx-cap-pattern')) $('tx-cap-pattern').value = '1';
+    syncCapPatternFromColor('#0000ff');
   });
   safeBind('btn-tx-color-fosdem', 'click', () => {
     if ($('tx-blank-color')) $('tx-blank-color').value = '#ab1b93';

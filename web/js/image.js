@@ -53,6 +53,7 @@ export const OSD_SLOT1_PADDED_END = 0x21800;
 export const FLASH_SERIAL_OFFSET_V2 = 0x0FC40;
 export const FLASH_SERIAL_OFFSET_V3 = 0x18040;
 export const FLASH_SERIAL_LEN = 8;
+export const FLASH_SERIAL_LEN_V3 = 16;
 
 export const MagicClass = Object.freeze({
   SPI_FLASH_3CC3: 'spi_flash_3c_c3',
@@ -374,18 +375,57 @@ function scanCompileDate(code) {
 }
 
 function scanFlashSerial(data, isV3) {
-  const offset = isV3 ? FLASH_SERIAL_OFFSET_V3 : FLASH_SERIAL_OFFSET_V2;
-  if (offset + FLASH_SERIAL_LEN > data.length) return null;
-  let serial = '';
-  for (let i = 0; i < FLASH_SERIAL_LEN; i++) {
-    const b = data[offset + i];
-    if (b <= 9) {
-      serial += String(b);
-    } else {
-      return null;
+  if (!isV3) {
+    const offset = FLASH_SERIAL_OFFSET_V2;
+    if (offset + FLASH_SERIAL_LEN > data.length) return null;
+    let serial = '';
+    for (let i = 0; i < FLASH_SERIAL_LEN; i++) {
+      const b = data[offset + i];
+      if (b <= 9) {
+        serial += String(b);
+      } else {
+        return null;
+      }
+    }
+    return { offset, serial };
+  }
+
+  const offset = FLASH_SERIAL_OFFSET_V3;
+  if (offset + FLASH_SERIAL_LEN_V3 > data.length) return null;
+  const slice = data.subarray(offset, offset + FLASH_SERIAL_LEN_V3);
+  let allAscii16 = true;
+  for (let i = 0; i < FLASH_SERIAL_LEN_V3; i++) {
+    if (slice[i] < 0x30 || slice[i] > 0x39) {
+      allAscii16 = false;
+      break;
     }
   }
-  return { offset, serial };
+  if (allAscii16) {
+    return { offset, serial: String.fromCharCode(...slice) };
+  }
+
+  let tailFF = true;
+  for (let i = 8; i < FLASH_SERIAL_LEN_V3; i++) {
+    if (slice[i] !== 0xFF) {
+      tailFF = false;
+      break;
+    }
+  }
+  if (tailFF) {
+    let allAscii8 = true;
+    let allBin8 = true;
+    for (let i = 0; i < 8; i++) {
+      if (slice[i] < 0x30 || slice[i] > 0x39) allAscii8 = false;
+      if (slice[i] > 9) allBin8 = false;
+    }
+    if (allAscii8) {
+      return { offset, serial: String.fromCharCode(...slice.subarray(0, 8)) };
+    }
+    if (allBin8) {
+      return { offset, serial: Array.from(slice.subarray(0, 8), (b) => String(b)).join('') };
+    }
+  }
+  return null;
 }
 
 function inspectOsdSlot(data, slot, offset, padStart) {
@@ -945,9 +985,6 @@ export async function patchFirmwareImage(bytes, opts = {}) {
         `${key.name}=${val} requires ${key.capRequired} capability in target firmware`
       );
     }
-    if (key.v2Only && val !== 0 && mscf.caps.sSeries) {
-      throw new Error(`${key.name} is only supported on non-S (V2) firmware`);
-    }
   }
 
   let parsedSerial = undefined;
@@ -989,6 +1026,9 @@ export async function patchFirmwareImage(bytes, opts = {}) {
     osdRaw = opts.osdSlot0 instanceof Uint8Array ? opts.osdSlot0 : new Uint8Array(opts.osdSlot0);
     if (osdRaw.length !== OSD_LOGO_RAW_LEN) {
       throw new Error(`OSD slot 0 bitmap must be exactly ${OSD_LOGO_RAW_LEN} bytes (got ${osdRaw.length})`);
+    }
+    if (!mscf.caps.osd) {
+      throw new Error('OSD slot 0 patching requires osd capability (CAP_OSD) in target firmware');
     }
     if (!isV3 || data.length < OSD_SLOT0_PADDED_END) {
       throw new Error(

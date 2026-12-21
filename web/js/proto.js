@@ -214,6 +214,32 @@ export function capPatternName(hwPat) {
   return entry ? entry.name : 'unknown';
 }
 
+export function matchingCapPatternForRgb(rgb) {
+  let r;
+  let g;
+  let b;
+  if (typeof rgb === 'string') {
+    const m = /^#?([0-9a-f]{6})$/i.exec(rgb.trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    r = (n >> 16) & 0xFF;
+    g = (n >> 8) & 0xFF;
+    b = n & 0xFF;
+  } else if (rgb && typeof rgb.length === 'number' && rgb.length >= 3) {
+    r = rgb[0] & 0xFF;
+    g = rgb[1] & 0xFF;
+    b = rgb[2] & 0xFF;
+  } else {
+    return null;
+  }
+  if (r === 0xFF && g === 0xFF && b === 0xFF) return TX_CAP_PAT_DEF_HW;
+  if (r === 0x00 && g === 0x00 && b === 0x00) return TX_CAP_PAT_BLACK_HW;
+  if (r === 0x00 && g === 0x00 && b === 0xFF) return 0x01;
+  if (r === 0x00 && g === 0xFF && b === 0x00) return 0x02;
+  if (r === 0xFF && g === 0x00 && b === 0x00) return 0x03;
+  return null;
+}
+
 export function validateTxParamValue(paramId, val) {
   if (!Number.isInteger(paramId) || !Number.isInteger(val) || val < 0 || val > 255) {
     throw new Error(`Invalid TX param/value: param=${paramId}, val=${val}`);
@@ -557,6 +583,7 @@ export const CFG_KEYS = Object.freeze([
     kind: 'enum',
     min: 0,
     max: 1,
+    capRequired: 'hdmiTx',
     options: [
       { value: 0, name: 'auto', label: 'Auto DDC' },
       { value: 1, name: 'fallback', label: 'Compiled Fallback' },

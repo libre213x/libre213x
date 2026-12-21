@@ -173,10 +173,6 @@ export function resolvePresetForCaps(presetOrId, caps = null) {
       skippedKeys.push(key.name);
       continue;
     }
-    if (caps && key.v2Only && caps.sSeries) {
-      skippedKeys.push(key.name);
-      continue;
-    }
     cfgEntries.push({
       key,
       value,

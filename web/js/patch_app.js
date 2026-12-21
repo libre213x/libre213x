@@ -123,6 +123,7 @@ function populatePatchForm(rep) {
       if (el) el.value = String(body[key.name]);
     }
     $('p-spdif_out_mode').disabled = !rep.mscf.caps.spdifOut;
+    $('p-edid_mode').disabled = !rep.mscf.caps.hdmiTx;
     $('p-aspect_mode').disabled = !rep.mscf.caps.aspectMode;
     $('p-rgb_limit').disabled = false;
   }
@@ -139,6 +140,7 @@ function updateUI() {
   );
   const canOsd = Boolean(
     canPatch &&
+    rep.mscf.caps.osd &&
     rep.codeLen === V3_BANKED_CODE_LEN &&
     state.bytes &&
     state.bytes.length >= OSD_SLOT0_PADDED_END
@@ -458,7 +460,6 @@ async function handlePatchDownload() {
     };
     for (const key of CFG_KEYS) {
       if (key.capRequired && !caps[key.capRequired]) continue;
-      if (key.v2Only && caps.sSeries) continue;
       const el = $(`p-${key.name}`);
       if (el) opts[key.name] = parseInt(el.value, 10);
     }
