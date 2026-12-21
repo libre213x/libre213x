@@ -2,7 +2,7 @@
 
 [package]
 name = "libre213x-tests"
-version = "0.7.3"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.85"
 license = "GPL-2.0-only"

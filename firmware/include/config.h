@@ -138,10 +138,10 @@
 #define MS_FW_VER_MAJOR         0U
 #endif
 #ifndef MS_FW_VER_MINOR
-#define MS_FW_VER_MINOR         7U
+#define MS_FW_VER_MINOR         8U
 #endif
 #ifndef MS_FW_VER_PATCH
-#define MS_FW_VER_PATCH         3U
+#define MS_FW_VER_PATCH         0U
 #endif
 
 #ifndef MS_NOSIG_MODE_DEFAULT
