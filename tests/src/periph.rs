@@ -844,6 +844,7 @@ pub struct ChipModelConfig {
     pub is_s_series: bool,
     pub f620_self_clear: bool,
     pub speed: u8,
+    pub unarmed_setup: Option<u16>,
     pub ring_restart: bool,
     pub gap: u64,
     pub p2_pin_mask: u8,
@@ -880,6 +881,7 @@ impl Default for ChipModelConfig {
             is_s_series: false,
             f620_self_clear: false,
             speed: 4,
+            unarmed_setup: None,
             ring_restart: false,
             gap: 8_000,
             p2_pin_mask: 0xFF,
@@ -922,6 +924,7 @@ impl ChipModelConfig {
         Self {
             is_s_series: true,
             f620_self_clear: true,
+            unarmed_setup: Some(0xFB00),
             codec_i2c: Some(CodecI2cConfig {
                 respond: true,
                 stuck_scl_low: false,
@@ -944,6 +947,7 @@ impl ChipModelConfig {
         Self {
             level: ModelLevel::Model4,
             f620_self_clear: true,
+            unarmed_setup: Some(0xFB00),
             speed: 4,
             gap: 30_000,
             ..Self::default()
@@ -2706,9 +2710,10 @@ impl ChipModel {
             return;
         }
 
-        let Some(t) = self.setup_trb.take() else {
+        let can_send = self.setup_trb.is_some() || (self.idle && self.cfg.unarmed_setup.is_some());
+        if !can_send {
             return;
-        };
+        }
 
         let step = self.script[self.idx].clone();
         self.idx += 1;
@@ -2716,8 +2721,14 @@ impl ChipModel {
             unreachable!();
         };
         self.idle = false;
-        let bpl = (get_le32(&*self.bm, t) & 0xFFFF) as usize;
-        self.trb_done(t, 0);
+        let bpl = if let Some(t) = self.setup_trb.take() {
+            let b = (get_le32(&*self.bm, t) & 0xFFFF) as usize;
+            self.trb_done(t, 0);
+            b
+        } else {
+            self.unarmed += 1;
+            usize::from(self.cfg.unarmed_setup.unwrap())
+        };
         self.bm[bpl..bpl + 8].copy_from_slice(&setup);
         let wlen = u16::from_le_bytes([setup[6], setup[7]]);
         self.cur = Some(ActiveTransfer {

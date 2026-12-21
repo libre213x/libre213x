@@ -195,6 +195,9 @@ struct dwc3_state {
     uint8_t aud_out_reconfig_pending;
 #endif
     uint8_t ep0_status_nrdy;
+#if MS_IS_S_SERIES
+    uint8_t ep0_had_data_stage;
+#endif
 };
 
 extern __xdata struct dwc3_state dwc;
