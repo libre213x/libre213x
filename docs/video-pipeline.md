@@ -89,7 +89,7 @@ V3 replaces the V2 staging registers with a compact 7-byte block supporting YUY2
 **V3 YCbCr 4:2:0 input setup:**
 
 1. **Enable 4:2:0 staging**: Set `0xF131[5] = 1`.
-2. **Load SPLL5 preset**: Write the 31-byte `spll5_preset` into `0xD240..0xD25E`.
+2. **Load SPLL5 preset**: Enable `PLL5` clock gate (`REG_CLK_GATE |= 0x20`, `0xF00E[5]`) and write the 31-byte `spll5_preset` into `0xD240..0xD25E` (`pll_s_fixed_5()`).
 3. **Configure capture clocks**: Set `REG_PIXCLK_DIV |= 0x04` and `REG_CAPTURE_CTL[4] = 1`.
 4. **Double horizontal timing**: Double horizontal timing fields whenever `hactive <= 2048`.
 
@@ -97,7 +97,7 @@ V3 replaces the V2 staging registers with a compact 7-byte block supporting YUY2
 
 ## VEHC Picture Controls and Bypass Policy
 
-The Video Enhancement and Color (VEHC) block sits downstream of OTG at `REG_VEHC_BASE` (`0xF6B0` on V2, `0xFC80` on V3). It provides sharpness peaking, brightness/contrast/saturation/hue (BCSH) adjustments, video mute, and colorbar test patterns.
+The Video Enhancement and Color (VEHC) block sits downstream of OTG at `REG_VEHC_BASE` (`0xF6B0` on V2, `0xFC80` on V3; V3 also exposes a read-only live measured active raster at `0xFCBF..0xFCC2` and a post-VEHC 3x3 + offset CSC matrix at `0xFCC7..0xFCDF` with `0xFCC7[1]` bypass). It provides sharpness peaking, brightness/contrast/saturation/hue (BCSH) adjustments, video mute, and colorbar test patterns.
 
 | Offset | Register | Purpose |
 |---|---|---|
@@ -116,13 +116,13 @@ The Video Enhancement and Color (VEHC) block sits downstream of OTG at `REG_VEHC
 
 ### Raw Bypass Modes (`raw_bypass_mode`, `0..3`)
 
-`raw_bypass_mode` progressively disables color processing, chroma interpolation, and SDRAM throttling for bit-exact or instrumentation capture (such as `hsdaoh`).
+`raw_bypass_mode` is a 2-bit bitmask (`bit 0 = RAW_BYPASS_VEHC_BIT = 0x01`, `bit 1 = RAW_BYPASS_422_BIT = 0x02`) that progressively disables color processing, chroma interpolation, and SDRAM throttling for bit-exact or instrumentation capture (such as `hsdaoh`). Live `raw_bypass_mode` changes on V3 pause/resume capture (`hdmi_rx_reapply_raw_bypass()`) and run `frame_rate_apply()` across all active formats.
 
 | Value | Bits | Effect |
 |---|---|---|
-| `0` | None | Normal pipeline (VEHC bypassed when PU sliders are neutral) |
-| `1` | `RAW_BYPASS_VEHC_BIT` (`0x01`) | Forces VEHC bypass (`0x11`) and sharpness off. V2 sets `0xF600[7] = 1` and disables bandwidth width-halving. V3 forces transparent RGB24 bypass |
-| `2` | `RAW_BYPASS_422_BIT` (`0x02`) | No V2 4:2:2 effect without bit `0`. V3 forces transparent RGB24 bypass |
+| `0` | None | Normal pipeline (VEHC bypassed when PU sliders are neutral; `rgb_limit=on` blocks auto `0x20` RGB24 bypass and sets `vs_dirty` on live toggle) |
+| `1` | `RAW_BYPASS_VEHC_BIT` (`0x01`) | Forces VEHC bypass (`0x11`) and sharpness off. V2 sets `0xF600[7] = 1` and disables bandwidth width-halving. V3 forces transparent RGB24 bypass (even when `rgb_limit=on`) |
+| `2` | `RAW_BYPASS_422_BIT` (`0x02`) | No V2 4:2:2 effect without bit `0`. V3 forces transparent RGB24 bypass (even when `rgb_limit=on`) |
 | `3` | `0x03` | Full transparent pass-through per target path (see table below) |
 
 **Per-path register configuration when `raw_bypass_mode == 3`:**
@@ -133,7 +133,7 @@ The Video Enhancement and Color (VEHC) block sits downstream of OTG at `REG_VEHC
 | V3 YUY2 | `0xF130 = 0x12`, `0xF135 = 0x0A`, `0xF618 = 0x11`, `0xFC80 = 0x00`, `0xFC8E` / `0xFC8F = 0x11` | Transparent YUY2 bypass with chroma interpolation disabled (`0xF618 = 0x11`) |
 | V3 RGB24 | `0xF130 = 0x11`, `0xF131 = 0x08`, `0xF136 = 0x0C`, `PATH_MODE = 0x20` | Zero-SDRAM bit-exact RGB24 pass-through |
 
-> Note (V3 automatic RGB24 pass-through): Even with `raw_bypass_mode == 0`, 1:1 progressive HDMI RGB to UVC RGB24 with neutral PU controls and a matching refresh rate (`s_vf_matched()`) automatically enters zero-SDRAM `PATH_MODE = 0x20` and exits on any PU change (`vs_dirty = 1`). Setting `raw_bypass_mode == 3` relaxes `s_vf_matched()` so non-60 Hz 1:1 progressive RGB24 sources stay in 1080p `PATH_MODE = 0x20` instead of falling back to SDRAM RGB24 (capped at `1280x720`).
+> Note (V3 automatic RGB24 pass-through): Even with `raw_bypass_mode == 0`, 1:1 progressive HDMI RGB to UVC RGB24 with neutral PU controls, `rgb_limit != 2`, and a matching refresh rate (`s_vf_diff_le(29)` or `low_latency`) automatically enters zero-SDRAM `PATH_MODE = 0x20` and exits on any PU or `rgb_limit=on` change (`vs_dirty = 1`). Setting `raw_bypass_mode != 0` forces transparent RGB24 bypass even when `rgb_limit == 2`, and `raw_bypass_mode == 3` additionally relaxes rate matching so non-60 Hz 1:1 progressive RGB24 sources stay in 1080p `PATH_MODE = 0x20` instead of falling back to SDRAM RGB24 (capped at `1280x720` dual-buffer / `1920x1200` single-buffer).
 
 ## Non-S (V2) Scaler, Aspect Ratio, and Bandwidth Budget
 
@@ -150,11 +150,13 @@ Stage A (`0xF601..0xF60F`) downscales `sc_src` to the SDRAM window `sc_win` (`<=
 | Stage A | `0xF609` | Filter tap selector (`0x03`, `0x00`, `0x24`, `0x44`) indexed by `(src - 1) / win` |
 | Stage B | `0xF65B`, `0xF65D` | Q12 upscale ratios `round((win << 12) / disp)`, clamped to `[1, 0x1000]` |
 
-### Hardware Pillarbox and Letterbox (`aspect_mode`, V2 Only)
+### Hardware Pillarbox, Letterbox, and Native 1:1 (`aspect_mode`, V2)
 
-Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key `19`, `MS_CAP_ASPECT_MODE = 0x80`). This setting is also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` (`CS = 0x01`, `0..2`, V2 only).
+Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key `19`, `MS_CAP_ASPECT_MODE = 0x80`). This setting is also exposed via UVC PU `PU_BACKLIGHT_COMPENSATION_CONTROL` (`CS = 0x01`, `0..2`, enabled on both V2 and V3 non-demo) and UVC XU `CS 7`.
 
-`aspect_mode == 2` (`native`) disables scaling: the inner box is the source's own size (width even-aligned, so an odd-width source loses its last column), placed at the top-left corner of the UVC frame with zero padding, and the rest of the canvas is border black. A source wider or taller than the UVC frame is cut at the frame edge, as in `stretch`. Pixel-repetition sources use the logical width, as in `aspect`.
+`aspect_mode == 2` (`native`) disables scaling: the inner box is the source's own size (width even-aligned on V2, `4`-aligned for NV12/RGB24 and `2`-aligned for YUY2/MJPEG on V3), placed at the top-left corner of the UVC frame with zero padding, and the rest of the canvas is border black. A source wider or taller than the UVC frame is cut at the frame edge, as in `stretch`. Pixel-repetition sources use the logical width (`hactive / (clk_rpt + 1)`), as in `aspect`.
+
+On V2, `aspect_mode` uses OTG hardware border windows (`0xF668..0xF66B` are RAZ/WI on V3):
 
 | Register | Address | Configuration |
 |---|---|---|
@@ -162,8 +164,6 @@ Aspect-preserving borders activate when `cfg_live.aspect_mode == 1` (`MSCF` key 
 | `REG_OTG_WIN1`, `REG_OTG_WIN3` | `0xF62E..0xF639`, `0xF646..0xF651` | Centered even-aligned active box `[hs + sc_pad_x, ..., vs + sc_pad_y, ...]` (margins `<= 4` px snap to full frame) |
 | `REG_OTG_BORDER_Y/CB/CR/CTRL` | `0xF668..0xF66B` | Programmed to `0x10`, `0x80`, `0x80`, `0x02` (limited black) |
 | `REG_SCALE_WIN_W` / `H` | `0xF660` / `0xF662` | Write `sc_disp_w` and `sc_disp_h` (inner box), not `sc_dst_w` / `sc_dst_h`, to avoid a 2-pixel trailing smear |
-
-> Note (why V2-only): On V3, setting `WIN1.vs >= WIN2.vs + 2` stalls UVC at `0` bytes, NV12 pillarbox drops `pad_x` bytes per frame, and `0xF668..0xF66B` are RAZ/WI (relocated border registers live at `0xFCBF..0xFCC7`, see [registers.md](registers.md)).
 
 ### V2 SDRAM Bandwidth Budget
 
@@ -179,15 +179,29 @@ V3 replaces the Q12 upscaler with a direct-size Stage 2 scaler and routes pixels
 
 ### Stage 1 and Stage 2 Scaler
 
-Stage 1 (`0xF604..0xF618`) downscales to `sc_win_w = min(sc1_in_w, sc2_out_w)` and `sc_win_h = min(sc_src_h, sc_dst_h)`, mirroring output width to `REG_S_CAP_OUT_W` (`0xF11C`).
+Stage 1 (`0xF604..0xF618`) downscales `sc1_in_w x sc_src_h` to the SDRAM active region `sc_win_w x sc_win_h` (mirrored to `REG_S_CAP_OUT_W` `0xF11C`). Without aspect padding, `sc2_in_w = sc_win_w` and `sc2_in_h = sc_win_h`.
 
-Stage 2 (`0xF622..0xF637`) leaves Q12 ratio registers `0xF62E` / `0xF630` unused and runs in direct-size mode. In `0xF632` and `0xF633`, set bit `7` = `1` for direct-size mode and bit `1` = `1` for bypass (`0x82` for 1:1, `0x80` for upscale).
+Stage 2 (`0xF622..0xF637`) leaves Q12 ratio registers `0xF62E` / `0xF630` unused and runs in direct-size mode on `sc2_in_w x sc2_in_h -> sc2_out_w x sc_dst_h`. In `0xF632` and `0xF633`, set bit `7` = `1` for direct-size mode and bit `1` = `1` when `sc2_in == out` (`0x82` for 1:1, `0x80` for upscale).
 
 | Output Format | `REG_S_SC1_FMT` (`0xF618[2:0]`) | Packing `0xF636` / `0xF637` | Notes |
 |---|---|---|---|
-| RGB24 / direct MJPEG | `0` | `0A` / `04` (RGB24), `12` / `01` (MJPEG) | Buffered RGB24 (`PATH_MODE != 0x20`) caps `sc_win <= 1280x720` to fit one 1M-word (4 MiB) SDRAM buffer |
-| YUY2 / scaled MJPEG | `1` | `12` / `01` | Set `0xF618[4]` (`0x10`) to disable chroma interpolation (`0x11` in YUY2 bypass) |
-| NV12 | `3` | `42` / `00` | Dual-plane Y (`0xF580`) + UV (`0xFE80`) |
+| RGB24 / direct MJPEG | `0` | `0A` / `04` (RGB24), `12` / `01` (MJPEG) | Dual-buffer RGB24 (`PATH_MODE = 0x01`) caps `sc_canv <= 1280x720`; single-buffer RGB24 (`0x02`) caps `<= 1920x1200` (`<= 32768` 64px blocks) |
+| YUY2 / scaled MJPEG | `1` | `12` / `01` | Set `0xF618[4]` (`0x10`) to disable chroma interpolation (`0x11` in YUY2 bypass). Single-buffer YUY2 (`0x02`) supports up to `2560x1440` |
+| NV12 | `3` | `42` / `00` | Dual-plane Y (`0xF580`) + UV (`0xFE80`), caps `sc_canv <= 1920x1440` (`1360` max height when `aspect_mode` padded) |
+
+### V3 Hardware `aspect_mode` via SDRAM Read-Offset Wrap and Fill DMA
+
+On V3 (`scaler_v3.c`, `MS_ASPECT_CAPABLE = !MS_DEMO_HOOKS`), `aspect_mode` (`1` aspect, `2` native 1:1) renders black borders inside SDRAM rather than modifying OTG `WIN1`/`WIN2`:
+
+- **Inactive conditions (`sc_aspect_pad == 0`, `0xF59C..0xF59F` and `0xFE9C..0xFE9F` zeroed)**: `aspect_mode == 0` (`stretch`), `signal_present == 0`, `raw_bypass_mode != 0`, `overlay_active() != 0`, or high-fps MJPEG (`sc_fps > 60` or `(sc_dst_h > 1440 && sc_fps > 30)`), which stays stretch-only.
+- **Logical box and alignment**: Uses `sc_ar_w = sc_src_w / (rx_info.clk_rpt + 1)` and full frame height `sc_src_frame_h` (before interlaced field halving), plus `sc_half_out` halving on `sc2_out_w`. Horizontal alignment `sc_align_x` is `4` for NV12 and RGB24, `2` for YUY2 and MJPEG (`pad_y` is even). `aspect_mode == 1` centers `(sc_disp_w, sc_disp_h)` in `sc2_out_w x sc_dst_h`; `aspect_mode == 2` (`native 1:1`) aligns `(min(ar_w, out_w), min(src_frame_h, dst_h))` at `(pad_x = 0, pad_y = 0)` with Stage-2 canvas `(sc2_in_w, sc2_in_h) = (sc_canv_w, sc_canv_h)`.
+- **Path and stride rules when `sc_aspect_pad != 0`**:
+  - **MJPEG (`<= 1440p60` / `<= 4K30`)**: Forces `0xF580` single-buffer `PATH_MODE = 0x02`.
+  - **RGB24**: `aspect_mode == 2` with exact 1:1 match (`sc_aspect_pad == 0`) stays eligible for zero-SDRAM `PATH_MODE = 0x20`; padded/boxed RGB24 forces single-buffer `PATH_MODE = 0x02` with `sc_stride = max((((sc2_in_w >> 1) * 3) + 1) >> 1, 1024)`.
+  - **YUY2**: Forces single-buffer `PATH_MODE = 0x02` with `sc_stride = max(sc2_in_w >> 1, 1024)`.
+  - **NV12**: Forces single-buffer (`nv12_dual = 0`, `0xF5BF = 0x00`), `sc_stride = 1024`, caps `sc_canv_h <= 1360`, places `WIN1_START_UV` (`0xFE91`) above Y active + padding gap (`y1 = sc_y_rows + 1 + (sc_pad_xw != 0 ? 1 : 0)`, `uv_base = (y1 + (sc_pad_sy >> 1)) << 10`), and explicitly overrides `WIN1_END` on Window 0 (`0xF584 = (y1 << 10) - sc_pad_xw - 1`) and Window 3 (`0xFE84 = ((y1 + uv_rows) << 10) - 1`).
+- **21-bit read-offset wrap (`0xF59C..0xF59F`, `0xFE9C..0xFE9F`)**: Converts `sc_pad_sx` to 32-bit words `sc_pad_xw` (`sc_pad_sx >> 2` for NV12, `(sc_pad_sx >> 2) * 3` for RGB24, `sc_pad_sx >> 1` for YUY2/MJPEG) and `off = sc_pad_sy * sc_stride + sc_pad_xw`. When `off > 0`, `target = 0x200000 - off`, programming `REG_RX_RD_ROW_OFS` (`0xF59C`) `= target / sc_stride` (`0..2047`) and `REG_RX_RD_WORD_OFS` (`0xF59E`) `= target % sc_stride` (`0..4095`). NV12 UV (`0xFE9C`/`0xFE9E`, `S = 1024`) uses `off_uv = (sc_pad_sy >> 1) * 1024 + sc_pad_xw`.
+- **Border black Fill DMA (`0xF120..0xF12A`)**: When capture is paused and SDRAM clocks are active (`s_aspect_fill_ready()`), fills YUY2/MJPEG (`0x80108010`) or RGB24 (`0x10101010` if `rgb_limit == 2`, else `0x00000000`) across `[0x000000 .. sc2_in_h * sc_stride - 1]` plus wrap tail `[0x200000 - off .. 0x1FFFFF]`. For NV12, fills Y (`0x10101010`) across `[0x000000 .. (sc2_in_h - sc_pad_sy) * 1024 - 1]` plus wrap tail `[0x200000 - off_y .. 0x1FFFFF]` (never overwriting `uv_base`), and fills UV (`0x80808080`) across `[sw_e1_ov .. sw_e1_ov + uv_rows * 1024 + sc_pad_xw - 1]` where `sw_e1_ov = (y1 << 10) - sc_pad_xw`.
 
 ### `XRAM_PATH_MODE` (`0x1F00`) and SDRAM Windows
 
@@ -196,7 +210,7 @@ Stage 2 (`0xF622..0xF637`) leaves Q12 ratio registers `0xF62E` / `0xF630` unused
 | `PATH_MODE` (`0x1F00`) | Active Block(s) | Buffer Layout (32-bit SDRAM words) | Use Case |
 |---|---|---|---|
 | `0x01` | `0xF580` | 2 x 1M (`0x000000..0x0FFFFF`, `0x100000..0x1FFFFF`) | No-signal, OSD/HUD (non-NV12), or `in_vf + 90 < out_vf` double buffer |
-| `0x02` | `0xF580` | 1 x dynamic (`0x000000..end`) | Single buffer (YUY2, scaled RGB24, scaler MJPEG `<= 1080p60`) |
+| `0x02` | `0xF580` | 1 x dynamic (`0x000000..end`) | Single buffer (YUY2, scaled RGB24, scaler MJPEG `<= 1080p60`, and V3 `aspect_mode` padded YUY2/RGB24/MJPEG) |
 | `0x10` | `0xF580` + `0xFE80` | Y: `0x000000..0x09FFFF` / `0x100000..0x19FFFF`, UV: `0x0A0000..0x0FFFFF` / `0x1A0000..0x1FFFFF` | NV12 capture and NV12 OSD/HUD |
 | `0x24` / `0x44` | `0xF860` | 2 x 1M + tick (`0xF14F = 0x00`) | High-fps MJPEG (1080p120/240, 1440p144) when `in_vf + 90 < out_vf` |
 | `0x28` / `0x48` | `0xF860` | 1 x 2M ring (`0x000000..0x1FFFFF`) + tick (`0xF14F = 0x03`) | Direct 4K MJPEG (`0x28`) or scaled/DCI 4K MJPEG (`0x48`) |
@@ -235,7 +249,7 @@ otg_vt = out_timing.vtotal + (out_timing.vactive >> 1)
 ve     = out_timing.voffset + ((out_timing.vactive * 3) >> 1) + 7
 ```
 
-> Note (NV12 single-buffer fallback): Dual-buffer NV12 (`0xF5BF = 0x07`, enables `0x2B` / `0xA0`) deadlocks OTG when live HDMI flips stop. Firmware switches to single-buffer NV12 (`0xF5BF = 0x00`, `0x23` / `0x80`) whenever `signal_present == 0` or `osd_logo_active != 0`.
+> Note (NV12 single-buffer fallback): Dual-buffer NV12 (`0xF5BF = 0x07`, enables `0x2B` / `0xA0`) deadlocks OTG when live HDMI flips stop. Firmware switches to single-buffer NV12 (`0xF5BF = 0x00`, `0x23` / `0x80`) whenever `signal_present == 0`, `osd_logo_active != 0`, `sc_aspect_pad != 0`, or V3 `low_latency` genlock is active.
 
 ## FRC, Deinterlacer, Output Clocking, and Telemetry
 
@@ -273,9 +287,9 @@ Live register probes of `0xF580..0xF5BF`, `0xF860..0xF89F`, and `0xFE80..0xFEBF`
 Five runtime mechanisms keep capture synchronized, freeze SDRAM frames on demand, detect OTG stalls, track output FPS, and cleanly tear down streams:
 
 - **V2 single-buffer genlock (`frc_single_buf == 1`)**: Engages on `>1080p` modes (`video_is_hi_res()`) or when `low_latency == 1` (`v2_ll_rate_match()`) on progressive locked sources matching `1:1` (`|in_vf - out_vf| <= 150`) or `2:1` integer decimation (`in_vf >= 1.5 * out_vf` and `|in_vf - 2 * out_vf| <= 150`). Non-integer mismatches, interlaced sources, and no-signal keep double buffering (`frc_single_buf = 0`). When `frc_single_buf == 1 && cfg_live.low_latency == 1`, `frame_rate_mode()` clears `0xF58E[1]` (`0xF58E = (0xF58E | 0x20) & ~0x02`, `0xF582 |= 0x80`). `video_frc_win_apply()` precomputes `gl_to_lines_q8 = (10 * pixel_clk_rate) / htotal` and `gl_out_rd = (vactive << 8) / gl_to_lines_q8`. Input VSYNC (`RX_IRQ_PKT_STS[18]` with `RX_TIM_VCNT` `0xE160` fallback) latches `T1_BC..BF` into `gl_x_tin` (`gl_t1_read_in()`), while `int1_isr()` latches `T1_BC..BF` into `int1_t1_out` and bumps `int1_vsync_seq` so `gl_t1_phase_err()` wraps across 1 s Timer 1 reloads (`0xFE91C9FF` at 24 MHz) and modulates `REG_OTG_VTOTAL` (`0xF624`) via `REG_OTG_STROBE` (`0xF620[0]`) up to `4095` lines.
-- **V3 low-latency genlock (`low_latency == 1`)**: On progressive locked sources within `1.50` Hz (`|in_vf - out_vf| <= 150`): `RGB24` relaxes its `1:1` zero-SDRAM `PATH_MODE = 0x20` gate from `0.30` Hz to `1.50` Hz, `YUY2` and scaled `MJPEG` pick single-buffer line-chase `PATH_MODE = 0x02` (`in_vf + 150 >= out_vf`), and `NV12` forces single-buffer mode (`nv12_dual = 0`, `0xF5BF = 0x00`). `video_housekeeping_poll()` shares `gl_poll_rx_edge()` and `gl_t1_phase_err()` with V2 using ISR-latched `T1_BC..BF` timestamps (`0xFE91C9FF` at 24 MHz / `0xFD2393FF` at 48 MHz) to modulate `REG_S_OTG_VTOTAL` (`0xF63A`) directly without rewriting `REG_S_OTG_VBLANK` (`0xF65C`).
-- **Hardware capture freeze (`freeze_frame`, UVC XU CS `14`)**: Freezes live SDRAM capture writes (`0xF582[3] = 1` on V2/V3, plus `0xFE82[3] = 1` on V3 NV12 UV plane) so UVC continuously outputs the last captured frame without stalling the stream. Because zero-SDRAM RGB24 (`PATH_MODE = 0x20`) bypasses SDRAM completely, `freeze_frame` has no framebuffer to hold in that mode.
-- **OTG stall watchdog**: Outside active genlock (`frc_single_buf == 0` / V2), if `REG_OTG_STROBE[0]` stays `1` and `REG_CAP_ACT_F041 == 0` for `1,428` polls (`5` ms `frame_count`), capture restarts the video path.
+- **V3 low-latency genlock (`low_latency == 1`)**: On progressive locked sources matching `1:1` (`|in_vf - out_vf| <= 150`) or `2:1` integer decimation (`in_vf >= 1.5 * out_vf` and `|in_vf - 2 * out_vf| <= 150`): `RGB24` relaxes its `1:1` zero-SDRAM `PATH_MODE = 0x20` gate from `0.30` Hz to `1.50` Hz, `YUY2` and scaled `MJPEG` pick single-buffer line-chase `PATH_MODE = 0x02` (`in_vf + 150 >= out_vf`), and `NV12` forces single-buffer mode (`nv12_dual = 0`, `0xF5BF = 0x00`). `video_housekeeping_poll()` shares `gl_poll_rx_edge()` and `gl_t1_phase_err()` with V2 using ISR-latched `T1_BC..BF` timestamps (`0xFE91C9FF` at 24 MHz / `0xFD2393FF` at 48 MHz) to modulate `REG_S_OTG_VTOTAL` (`0xF63A`) directly without rewriting `REG_S_OTG_VBLANK` (`0xF65C`), keeping `s_gl_p = p` unscaled and doubling `p` inside `s_gl_to_lines(...)` on `2:1` decimation.
+- **Hardware capture freeze (`freeze_frame`, UVC XU CS `14`)**: Freezes live SDRAM capture writes (`0xF582[3] = 1` on V2/V3, plus `0xFE82[3] = 1` on V3 NV12 UV plane and `0xF862[3] = 1` on V3 ring MJPEG `PATH_MODE & 0x0C`) so UVC continuously outputs the last captured frame without stalling the stream. Because zero-SDRAM RGB24 (`PATH_MODE = 0x20`) bypasses SDRAM completely, `freeze_frame` has no framebuffer to hold in that mode.
+- **OTG stall watchdog**: Outside active genlock (`frc_single_buf == 0` on V2; in `video_housekeeping_poll()` unconditionally on V3 while gated off for `PATH_MODE == 0x20`), if `REG_OTG_STROBE[0]` stays `1` and `REG_CAP_ACT_F041 == 0`, capture restarts the video path.
 - **VSYNC telemetry**: `INT1` increments LE32 `0x1F3C..0x1F3F`, `int1_vsync_seq`, `int1_t1_out`, and `int1_tick_count`. Every 1 s, Timer 1 (`T1_BC..BF`) latches `int1_tick_count` to `0x1F3B` and clears it.
 - **Stream stop teardown**: Disables MJPEG and sets `0xF050[0]`. Clears stream enable bits (`0xF04C[1:0]` on V2, `0xF04C[2:0]` on V3) while preserving USB reset bits (`0xF00B[1:0]` on V2, `0xF00B[2:0]` on V3).
 
@@ -308,7 +322,7 @@ Four ITU-T T.81 Annex K quality rows are compiled into `mjpeg_qtab`: zigzag `Q75
 
 > Note (MJPEG 4:2:2 silicon limit): Changing `REG_MJPEG_BLK0` (`0xF812` / `0xFE12`) alters SOF0 header bytes only. The hardware DCT engine remains fixed 4:2:2 and cannot encode 4:4:4 JPEG.
 
-> Note (16:9 UVC frame alignment): V3 descriptors include `640x360` (`640 % 16 == 0`, `360 % 8 == 0`). `960x540` is intentionally omitted because `540 % 8 == 4` violates 8-row MJPEG MCU alignment and exceeds V3 `HOME` descriptor headroom without banking.
+> Note (16:9 UVC frame alignment): V2 and V3 descriptors include `640x360` (`640 % 16 == 0`, `360 % 8 == 0`). `960x540` is intentionally omitted because `540 % 8 == 4` violates 8-row MJPEG MCU alignment and exceeds descriptor headroom.
 
 ## Precision Image-Quality Verification (`web/test-pattern.html` and `tools/iq_verify.py`)
 

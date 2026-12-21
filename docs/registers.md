@@ -20,7 +20,7 @@ Use this index to jump directly to any register block, bus rule, or fixed XRAM l
 | XDATA MMIO | `0xF200..0xF223` | [USB PHY and Bring-Up Glue](#usb-phy-and-bring-up-glue-0xf2000xf223) | DWC3 wrapper glue and soft re-enumeration |
 | XDATA MMIO | `0xF500..0xF5FF`, `0xF860`, `0xFE80` | [RX Front-End, SDRAM Windows, and Delay Tap](#rx-front-end-sdram-windows-and-delay-tap-0xf5000xf5ff-0xf860-0xfe80) | SDRAM Windows 0/2/3, read-capture delay tap, BIST |
 | XDATA MMIO | `0xF600..0xF6A6` | [Scaler, OTG, and V2 Aspect Borders](#scaler-otg-and-v2-aspect-borders-0xf6000xf6a6) | Stage-1/Stage-2 scalers, OTG timing, V2 borders and OTG mirrors |
-| XDATA MMIO | `0xF6B0..0xF6EA`, `0xFC80..0xFCC7` | [VEHC Picture Controls, HW Test Patterns, and V3 Borders](#vehc-picture-controls-hw-test-patterns-and-v3-borders-0xf6b00xf6ea--0xfc800xfcc7) | Sharpness, BCSH, mute, 32-slot HW patterns, V3 relocated borders (`0xFCBF..0xFCC7`) |
+| XDATA MMIO | `0xF6B0..0xF6EA`, `0xFC80..0xFCDF` | [VEHC Picture Controls, HW Test Patterns, Live Raster, and Post-VEHC CSC](#vehc-picture-controls-hw-test-patterns-live-raster-and-post-vehc-csc-0xf6b00xf6ea--0xfc800xfcdf) | Sharpness, BCSH, mute, 32-slot HW patterns, V3 RO live raster (`0xFCBF..0xFCC2`), post-VEHC CSC (`0xFCC7..0xFCDF`) |
 | XDATA MMIO | `0xF800..0xF847`, `0xFE00..0xFE67` | [MJPEG Encoder and V2 Audio Rate Shadow](#mjpeg-encoder-and-v2-audio-rate-shadow-0xf8000xf847--0xfe000xfe67) | JPEG config, Q-tables, V3 slices, V2 audio rate shadow |
 | XDATA MMIO | `0xF900..0xFAFF` | [Upstream EDID RAM](#upstream-edid-ram-0xf9000xfaff) | 512-byte DDC EDID SRAM |
 | XDATA MMIO | `0xFB02..0xFB75` | [HDMI TX Shell](#hdmi-tx-shell-0xfb020xfb75) | MS2131/MS2131S TX InfoFrames, blanking, GCP AVMUTE, audio vol/remap |
@@ -515,7 +515,7 @@ Present on V3 only.
 |---|---|---|---|
 | `0xF110`, `0xF112` | `(V3 staging ctrl)` | 2 B R/W | `0xF110[4]` staging control, `0xF112` init constant (`0x27`) |
 | `0xF119..0xF11D` | `REG_S_CAP_F119/11B/OUT_W` | 8b / LE16 R/W | V3 capture staging control and output width mirror |
-| `0xF120` | `REG_SDRAM_FILL_CTRL` | 8b R/W | Write `0x03` to start, poll `[1]` busy (`<= 250` ms), write `0x00` |
+| `0xF120` | `REG_SDRAM_FILL_CTRL` | 8b R/W | Write `0x03` to start, poll `[1]` busy (`<= 250` ms), write `0x00` (used for OSD/HUD clear and V3 `aspect_mode` border black fill) |
 | `0xF121..0xF123` | `REG_SDRAM_FILL_CNT_0..2` | LE24 W | 32-bit word count |
 | `0xF124..0xF126` | `REG_SDRAM_FILL_ADDR_0..2` | LE24 W | Base 32-bit word address |
 | `0xF127..0xF12A` | `REG_SDRAM_FILL_DATA_0..3` | LE32 W | 32-bit constant fill pattern |
@@ -569,17 +569,22 @@ All SDRAM window blocks share the same internal offset layout:
 |---|---|---|---|
 | `0xF500` | `REG_RX_BLOCK` | `[0]` R/W | RX front-end block enable (`[0]` set in `video_v2.c`, `video_v3.c`, `testgen.c`) |
 | `0xF507..0xF514` | `REG_RX_F507..F514` | 14 B R/W | RX front-end setup (`0xF510[3] = 0` drops `PLL3` to 160 MHz during V3b OSD blit) |
-| `0xF581..0xF5BF` | `REG_RX_F581..F5BF` | 63 B R/W | SDRAM Window 0 (`0xF582[3]` capture freeze, see sub-register notes below) |
+| `0xF581..0xF5BF` | `REG_RX_F581..F5BF` | 63 B R/W | SDRAM Window 0 (`0xF582[3]` capture freeze, `0xF59C`/`0xF59E` V3 read-offset wrap, see sub-register notes below) |
+| `0xF59C` | `REG_RX_RD_ROW_OFS` | V3, LE16 R/W | Window 0 11-bit SDRAM read row offset (`0..2047`) for 21-bit read-offset wrap in V3 `aspect_mode` |
+| `0xF59E` | `REG_RX_RD_WORD_OFS` | V3, LE16 R/W | Window 0 12-bit 1D SDRAM read word offset (`0..4095`) for V3 `aspect_mode` |
 | `0xF5C0` | `REG_SDRAM_TAP_TEST` | `[0]` R/W | SDRAM read-capture tap self-test trigger/status (`1` = pass, requires active VPLL) |
 | `0xF5C1` | `REG_SDRAM_TAP` | `[4:0]` R/W | SDRAM read-capture delay tap (`0..31`, `PLL2`-rate-dependent, loaded via `0xF5CF[7]`) |
 | `0xF5C2..0xF5ED` | `REG_RX_F5C2..F5ED` | 44 B R/W | SDRAM PHY bring-up and BIST (see sub-register notes below) |
-| `0xF860..0xF89F` | `REG_S_MJPEG_SDRAM_BASE` | V3, 64 B R/W | SDRAM Window 2 (direct MJPEG ring, same offset layout as `0xF580`) |
-| `0xFE80..0xFEBF` | `REG_S_NV12_UV_SDRAM` | V3, 64 B R/W | SDRAM Window 3 (NV12 UV plane, `0xFE82[6]` interlace, `[3]` freeze) |
+| `0xF860..0xF89F` | `REG_S_MJPEG_SDRAM_BASE` | V3, 64 B R/W | SDRAM Window 2 (direct MJPEG ring, `0xF862[6]` interlace, `[3]` freeze) |
+| `0xFE80..0xFEBF` | `REG_S_NV12_UV_SDRAM` | V3, 64 B R/W | SDRAM Window 3 (NV12 UV plane, `0xFE82[6]` interlace, `[3]` freeze, `0xFE9C`/`0xFE9E` read-offset wrap) |
+| `0xFE9C` | `REG_S_NV12_UV_RD_ROW_OFS` | V3, LE16 R/W | Window 3 (NV12 UV plane) 11-bit SDRAM read row offset (`0..2047`) for V3 `aspect_mode` |
+| `0xFE9E` | `REG_S_NV12_UV_RD_WORD_OFS` | V3, LE16 R/W | Window 3 (NV12 UV plane) 12-bit 1D SDRAM read word offset (`0..4095`) for V3 `aspect_mode` |
 
 Key SDRAM Window 0 and PHY sub-registers:
 
 - `0xF582`: `[7]` FRC, `[6]` interlace, `[3]` freeze. Live `MS2131S` dumps (`YUY2`: `0xF581=0x23, 0xF582=0x82, 0xF583=0x0D, 0xF5BF=0x00` with `0xF860`/`0xFE80` inactive, `NV12`: `0xF581=0x2B, 0xF582=0x02, 0xF5BF=0x07, 0xFE81=0x2B, 0xFE82=0x02`) confirm no separate Bob/Weave mode bits exist beyond `[6]`.
-- `0xF584..0xF5AA`: Window 1..3 bounds.
+- `0xF584..0xF5AA` / `0xFE84`: Window 1..3 bounds (`REG_RX_WIN1_END` `0xF584` and `0xFE84` are explicitly overridden in V3 single-buffer padded NV12 `aspect_mode` so Y and UV windows never overlap).
+- `0xF59C..0xF59F`, `0xFE9C..0xFE9F`: V3 21-bit read-offset wrap registers for `aspect_mode` (`0` when stretch / no-signal / overlay / raw bypass).
 - `0xF5BF`: `0x07` dual-buffer vs `0x00` single-buffer.
 - `0xF5CF[7]`: tap load pulse.
 - `0xF5CF[5]` / `0xF5ED[0]`: SDRAM PHY enable pair.
@@ -638,13 +643,12 @@ Present on V3 only. Addresses `0xF622..0xF628` collide with V2 OTG timing regist
 | `0xF65B` / `0xF65D` | `0xF62E` / `0xF630` | `REG_HSCALE` / `REG_VSCALE` | LE16 R/W | Q12 upscale ratios (`0x1000` = 1:1) |
 | `0xF65A`, `0xF65F` | `0xF65A..0xF65D` | `REG_PIC_F65A/F65F` (V2) / `REG_S_OTG_VEND/VBLANK` (V3) | 8b (V2) / 2 x LE16 (V3) R/W | V2: `0xF65A[6:1] = 0`, `0xF65F[5:0] = 6`. V3: OTG vertical end and vertical blank count (`vtotal - vend`) |
 | `0xF660` / `0xF662` | `0xF660`, `0xF664..0xF665` | `REG_SCALE_WIN_W/H` (V2) / `REG_S_SC_F660/F664` (V3) | 2 x LE16 (V2) / 8b + LE16 (V3) R/W | V2 scaler display window (`sc_disp_w/h`). V3: `0xF660[0]` direct high-res flag, `0xF664..0xF665` LE16 line delay |
-| `0xF668..0xF66B` | `-` | `REG_OTG_BORDER_Y/CB/CR/CTRL` | V2, 4 B R/W | V2 border fill (`0x10`, `0x80`, `0x80`, `0x02` limited black), RAZ/WI on V3 (relocated to `0xFCBF..0xFCC7`) |
+| `0xF668..0xF66B` | `-` | `REG_OTG_BORDER_Y/CB/CR/CTRL` | V2, 4 B R/W | V2 border fill (`0x10`, `0x80`, `0x80`, `0x02` limited black), RAZ/WI on V3 (V3 aspect borders use SDRAM Win 0/3 wrap `0xF59C..0xF59F` / `0xFE9C..0xFE9F` + Fill DMA `0xF120..0xF12A`) |
 | `0xF6A0..0xF6A6` | `-` | `(V2 OTG R/O mirrors)` | V2, 7 B R | V2 OTG read-only mirrors (`0xF6A2` `OUT_HTOTAL`, `0xF6A4` `OUT_VTOTAL`) |
 
-### VEHC Picture Controls, HW Test Patterns, and V3 Borders (`0xF6B0..0xF6EA` / `0xFC80..0xFCC7`)
+### VEHC Picture Controls, HW Test Patterns, Live Raster, and Post-VEHC CSC (`0xF6B0..0xF6EA` / `0xFC80..0xFCDF`)
 
-V3 shifts `REG_VEHC_BASE` by `+0x5D0` from `0xF6B0` to `0xFC80`.
-Live sweeps on `MS2131S` and `MS2130S` also confirm that V3 relocates the active raster and border-fill registers to `0xFCBF..0xFCC7`.
+V3 shifts `REG_VEHC_BASE` by `+0x5D0` from `0xF6B0` to `0xFC80`, exposing a read-only live measured active raster at `0xFCBF..0xFCC2` and a post-VEHC 3x3 + offset CSC matrix at `0xFCC7..0xFCDF`.
 
 | V2 | V3 | Name | Bits / Access | Description |
 |---|---|---|---|---|
@@ -660,8 +664,8 @@ Live sweeps on `MS2131S` and `MS2130S` also confirm that V3 relocates the active
 | `0xF6C3` | `0xFC93` | `REG_HUE` | `i8` R/W | Signed hue rotation (`0x00` neutral) |
 | `0xF6E9` | `0xFCB9` | `REG_VIDEO_MUTE` | `[0]` R/W | Mutes live video output (`1` = display HW test pattern from `REG_TST_PAT_SEL`, `0` = live HDMI) |
 | `0xF6EA` | `0xFCBA` | `REG_TST_PAT_SEL` | `[4:0]` R/W | 32-slot hardware test pattern selector (`0x00..0x1F`, firmware exposes `0x00..0x11`, see table below) |
-| `-` | `0xFCBF..0xFCC2` | `(V3 output raster)` | V3, 2 x LE16 R/W | Relocated active output raster `W x H` (observed `80 07 38 04` = `1920x1080` on `MS2130S` at idle) |
-| `-` | `0xFCC3..0xFCC7` | `(V3 aspect borders)` | V3, 5 B R/W | Relocated border enable + Y/Cb/Cr fill + ctrl (observed reset `01 10 80 80 02`: limited black `Y=0x10, Cb=0x80, Cr=0x80, ctrl=0x02`) |
+| `-` | `0xFCBF..0xFCC2` | `(V3 live active raster)` | V3, 2 x LE16 R | Read-only (RO) live measured active raster `W x H` (observed `80 07 38 04` = `1920x1080` on `MS2130S` at idle) |
+| `-` | `0xFCC7..0xFCDF` | `(V3 post-VEHC CSC)` | V3, 25 B R/W | Post-VEHC 3x3 + offset CSC matrix (`0xFCC7[1]` bypasses the matrix) |
 
 Hardware capture privacy / mute test patterns in `REG_TST_PAT_SEL` (`0xF6EA[4:0]` on V2, `0xFCBA[4:0]` on V3, enabled when `REG_VIDEO_MUTE[0] = 1`, exact silicon-verified V3 `0xFCBA` mapping):
 
@@ -847,7 +851,7 @@ Summary of live-silicon sweeps across `MS2131` (V2), `MS2131S` (V3), and `MS2130
 | `0xF8` | Populated (V2 MJPEG + audio shadow) | Populated (V3 SDRAM Win 2) | Shifted `+0x600` to `0xFE` on V3 |
 | `0xF9..0xFA` | Upstream EDID RAM | Upstream EDID RAM | Skipped when `0xF062[7] == 0` |
 | `0xFB`, `0xFD` | Populated | Populated | HDMI TX shell, blanking, audio vol/remap, HW DDC, SERM (idle defaults still decode on `MS2130S`) |
-| `0xFC` | Populated (AUPLL) | Populated (AUPLL + VEHC + borders) | V3 adds VEHC `0xFC80..0xFCBA` and relocated borders `0xFCBF..0xFCC7` |
+| `0xFC` | Populated (AUPLL) | Populated (AUPLL + VEHC + CSC) | V3 adds VEHC `0xFC80..0xFCBA`, RO live measured raster `0xFCBF..0xFCC2`, and post-VEHC 3x3 + offset CSC `0xFCC7..0xFCDF` |
 | `0xFE` | `0xFF` float | Populated | V3 8-slice MJPEG (`0xFE00..0xFE67`) + SDRAM Win 3 (`0xFE80..0xFEBF`) |
 | `0xFF` | Populated (`0xFF00..0xFF02`, `0xFF10..0xFF13`, `0xFFFE..0xFFFF`) | `0xFF00..0xFF02` only (`0xFF03..0xFFFF` `0xFF`) | Chip ID, V2 boot/clock/reset (moved to SFRs on V3) |
 

@@ -16,7 +16,7 @@ use crate::cpu::{C51, INSN_LEN};
 use crate::fixtures::{
     CFG_DESC_RECOVERY_SS, HID_REPORT_VS, SplitMix64, build_dirty_hdmi20_edid_256,
     build_dvi_edid_128, expected_qtab_raster_row, expected_qtab_row, find_ms213x, gd, get_le32,
-    hid_get, hid_set, load_edid_ref, make_vs_probe_q, parse_tlv, r16, r16_be, r24,
+    hid_get, hid_set, load_edid_ref_for, make_vs_probe_q, parse_tlv, r16, r16_be, r24,
     run_edid_decode_check, set_if_req, uac_get, uac_set, utf16_desc, uvc_get, uvc_set,
 };
 use crate::periph::{ChipModel, ChipModelConfig, HostStep, StepOutcome, WaitCond};
@@ -45,7 +45,7 @@ fn detect_m5_variant(code: &[u8], syms: &BTreeMap<String, u32>) -> M5Variant {
         ep0_base,
         ep0_end: ep0_base + 0x0800,
         ss_cfg_len: 1721 + if has_xu { 27 } else { 0 } + if has_uac_out { 90 } else { 0 },
-        hs_cfg_len: 1345 + if has_xu { 27 } else { 0 } + if has_uac_out { 84 } else { 0 },
+        hs_cfg_len: 1375 + if has_xu { 27 } else { 0 } + if has_uac_out { 84 } else { 0 },
     }
 }
 
@@ -362,7 +362,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         (xs[0xF73C] & 0x02) == 0x02 && (xs[0xF73D] & 0x03) == 0x03,
         "S streamer 0xF73C/0xF73D mismatch",
     )?;
-    let edid_ref = load_edid_ref(fw_dir)?;
+    let edid_ref = load_edid_ref_for(fw_dir, true)?;
     ensure(
         m_ss.edid_ram.as_slice() == edid_ref.as_slice(),
         "EDID RAM mismatch vs src/edid.c",
@@ -503,18 +503,19 @@ fn check2_boot_descriptors_and_hid_speeds(
     script_hs.push(HostStep::control_in("osc", gd(7, 0, 2048, 0)));
     script_hs.push(HostStep::snapshot("after_osc"));
     // Verify HS 640x360 (frame 6) min/max/snap intervals and frame byte sizes across all 4 formats.
-    for (tag, fmt, req_iv) in [
-        ("hs360_yuy2", 1u8, 166_666u32),
-        ("hs360_mjpg", 2u8, 166_666u32),
-        ("hs360_nv12", 3u8, 400_000u32),
-        ("hs360_rgb", 4u8, 2_000_000u32),
+    for (tag, fmt, frm, req_iv) in [
+        ("hs360_yuy2", 1u8, 6u8, 166_666u32),
+        ("hs360_mjpg", 2u8, 6u8, 166_666u32),
+        ("hs360_nv12", 3u8, 6u8, 400_000u32),
+        ("hs360_rgb", 4u8, 6u8, 2_000_000u32),
+        ("hs1440_mjpg", 2u8, 7u8, 166_666u32),
     ] {
         script_hs.push(step_uvc_set(
             &format!("p_{tag}"),
             1,
             0,
             1,
-            &make_vs_probe_q(fmt, 6, req_iv, 0),
+            &make_vs_probe_q(fmt, frm, req_iv, 0),
         ));
         script_hs.push(HostStep::control_in(
             format!("g_cur_{tag}"),
@@ -570,10 +571,11 @@ fn check2_boot_descriptors_and_hid_speeds(
         res_hs.first_bytes("str4")? == utf16_desc("USB2 Digital Audio"),
         "HS str4 mismatch",
     )?;
-    for (tag, fmt, exp_iv, exp_min, exp_max, exp_sz) in [
+    for (tag, fmt, frm, exp_iv, exp_min, exp_max, exp_sz) in [
         (
             "hs360_yuy2",
             1u8,
+            6u8,
             333_333u32,
             333_333u32,
             1_000_000u32,
@@ -582,6 +584,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         (
             "hs360_mjpg",
             2u8,
+            6u8,
             166_666u32,
             166_666u32,
             333_333u32,
@@ -590,6 +593,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         (
             "hs360_nv12",
             3u8,
+            6u8,
             400_000u32,
             333_333u32,
             1_000_000u32,
@@ -598,10 +602,20 @@ fn check2_boot_descriptors_and_hid_speeds(
         (
             "hs360_rgb",
             4u8,
+            6u8,
             1_000_000u32,
             333_333u32,
             1_000_000u32,
             691_200u32,
+        ),
+        (
+            "hs1440_mjpg",
+            2u8,
+            7u8,
+            333_333u32,
+            333_333u32,
+            333_333u32,
+            7_372_800u32,
         ),
     ] {
         let cur = res_hs.first_bytes(&format!("g_cur_{tag}"))?;
@@ -609,7 +623,7 @@ fn check2_boot_descriptors_and_hid_speeds(
         let mx = res_hs.first_bytes(&format!("g_max_{tag}"))?;
         ensure(
             cur[2] == fmt
-                && cur[3] == 6
+                && cur[3] == frm
                 && get_le32(cur, 4) == exp_iv
                 && get_le32(cur, 18) == exp_sz
                 && get_le32(mn, 4) == exp_min
@@ -664,7 +678,7 @@ fn check2_boot_descriptors_and_hid_speeds(
 
     for (label, cfg, exp_len, exp_vs_len) in [
         ("SS", ss_cfg, var.ss_cfg_len as u16, 1325u16),
-        ("HS", hs_cfg, var.hs_cfg_len as u16, 985u16),
+        ("HS", hs_cfg, var.hs_cfg_len as u16, 1015u16),
     ] {
         let tlvs = parse_tlv(cfg)?;
         ensure(
@@ -700,8 +714,11 @@ fn check2_boot_descriptors_and_hid_speeds(
             .filter(|d| d[1] == 0x24 && d[2] == 0x05)
             .collect();
         ensure(
-            pu_desc.len() == 1 && pu_desc[0].len() >= 11 && pu_desc[0][8] == 0x1F,
-            format!("{label} PU bmControls[0] mismatch"),
+            pu_desc.len() == 1
+                && pu_desc[0].len() >= 11
+                && pu_desc[0][8] == 0x1F
+                && pu_desc[0][9] == 0x01,
+            format!("{label} PU bmControls mismatch"),
         )?;
         let if1 = by_if
             .get(&1)
@@ -747,7 +764,7 @@ fn check2_boot_descriptors_and_hid_speeds(
             .iter()
             .filter(|d| d[1] == 0x24 && d[2] == 0x06)
             .collect();
-        let exp_mjpg_n: u8 = if label == "SS" { 9 } else { 6 };
+        let exp_mjpg_n: u8 = if label == "SS" { 9 } else { 7 };
         ensure(
             mjpg_fmts.len() == 1 && mjpg_fmts[0][3] == 2 && mjpg_fmts[0][4] == exp_mjpg_n,
             format!("{label} MJPEG format header mismatch"),
@@ -861,11 +878,20 @@ fn check2_boot_descriptors_and_hid_speeds(
                 .iter()
                 .filter(|d| d[1] == 0x24 && d[2] == 0x07)
                 .collect();
-            ensure(mjpg_frames.len() == 6, "HS expected 6 MJPEG frames")?;
+            ensure(mjpg_frames.len() == 7, "HS expected 7 MJPEG frames")?;
             let hs_mjpg_fd6 = mjpg_frames[5];
             ensure(
                 hs_mjpg_fd6[3] == 6 && r16(hs_mjpg_fd6, 5) == 640 && r16(hs_mjpg_fd6, 7) == 360,
                 "HS MJPEG frame 6 dims mismatch",
+            )?;
+            let hs_mjpg_fd7 = mjpg_frames[6];
+            ensure(
+                hs_mjpg_fd7[3] == 7
+                    && r16(hs_mjpg_fd7, 5) == 2560
+                    && r16(hs_mjpg_fd7, 7) == 1440
+                    && hs_mjpg_fd7[25] == 1
+                    && get_le32(hs_mjpg_fd7, 26) == 333_333,
+                "HS MJPEG frame 7 (2560x1440@30) mismatch",
             )?;
             let hs_bounds = vec![(5, 5), (5, 10), (10, 30), (5, 5), (10, 30), (10, 30)];
             vec![
@@ -2774,11 +2800,7 @@ fn check7_uac_3alts_and_tx_or_isolation(
         "Alt 1 F700..06",
     )?;
 
-    let exp_d09d_in_mute: u8 = if syms.contains_key("_alt_aud_out") {
-        0x00
-    } else {
-        0x01
-    };
+    let exp_d09d_in_mute: u8 = 0x01;
     let xm = &res.snapshot("muted")?.x[..];
     ensure(
         xm[0xD09D] == exp_d09d_in_mute && (xm[0xF0B0] & 0x04) == 0x04,
@@ -3610,11 +3632,7 @@ fn check11_osd_v3b_splash(
         (xmid[0xF582] & 0x08) == 0x08 && (xmid[0xFE82] & 0x08) == 0x08,
         "yuy2_mid freeze",
     )?;
-    let exp_d09d_in_mute: u8 = if syms.contains_key("_alt_aud_out") {
-        0x00
-    } else {
-        0x01
-    };
+    let exp_d09d_in_mute: u8 = 0x01;
     ensure(
         (xmid[0xF0B0] & 0x04) == 0x04 && xmid[0xD09D] == exp_d09d_in_mute,
         "yuy2_mid audio mute",
@@ -3753,8 +3771,9 @@ fn check11_osd_v3b_splash(
         ),
     )?;
     let xlu = &res_m.snapshot("locked_unmuted")?.x[..];
+    let exp_d09d_unmuted: u8 = u8::from(syms.contains_key("_alt_aud_out"));
     ensure(
-        (xlu[0xF0B0] & 0x04) == 0x00 && xlu[0xD09D] == 0x00,
+        (xlu[0xF0B0] & 0x04) == 0x00 && xlu[0xD09D] == exp_d09d_unmuted,
         format!(
             "host UAC unmute failed! F0B0=0x{:02X} D09D=0x{:02X}",
             xlu[0xF0B0], xlu[0xD09D]
@@ -5688,6 +5707,512 @@ fn check14_open_ms2130_issue26_720p_dvi_1080p50(
     Ok(())
 }
 
+fn hid_a0_steps(name: &str, hid_if: u8, key: u8, val: u8) -> [HostStep; 2] {
+    [
+        step_hid_set(
+            name,
+            0x0301,
+            hid_if,
+            &[0x01, 0xA0, 0x03, key, val, 0, 0, 0, 0],
+        ),
+        HostStep::control_in(format!("{name}_rep"), hid_get(0x0301, hid_if, 9)),
+    ]
+}
+
+fn check15_v3_aspect_and_m5b_regressions(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+    hid_if: u8,
+) -> Result<(), EmuError> {
+    let sig_addr = sym_addr(syms, "_signal_present")?;
+    let rx_st_addr = sym_addr(syms, "_rx_state")?;
+    let vrun_addr = sym_addr(syms, "_video_running")?;
+    let slive_addr = sym_addr(syms, "_stream_live")?;
+    let is_locked = is_locked_cond(sig_addr, rx_st_addr);
+    let is_unplugged = is_unplugged_cond(sig_addr, rx_st_addr);
+
+    // 1. pll_s_fixed_5() re-arm after pll_s_enable(5, 0), 0x20 watchdog gate, rgb_limit=on, 0xF862[3] freeze, 2:1 genlock.
+    let mut script_1 = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_mode("4k60_y420", false),
+        HostStep::hdmi_wait_cond("lock_4k_a", is_locked.clone(), 3_500_000),
+        HostStep::wait(40_000),
+        HostStep::snapshot("pll5_a"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("unplug_4k", is_unplugged.clone(), 2_000_000),
+        HostStep::wait(40_000),
+        HostStep::snapshot("pll5_off"),
+        HostStep::hdmi_mode("4k60_y420", false),
+        HostStep::hdmi_wait_cond("lock_4k_b", is_locked.clone(), 3_500_000),
+        HostStep::wait(40_000),
+        HostStep::snapshot("pll5_b"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("unplug_rgb", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("lock_rgb", is_locked.clone(), 3_000_000),
+        step_uvc_set("c_rgb", 2, 0, 1, &make_vs_probe_q(4, 1, 166_666, 0)),
+        HostStep::ep7_in(500_000),
+        HostStep::hdmi_wait_cond(
+            "wait_rgb_live",
+            WaitCond::new(move |c, _| c.x[vrun_addr] == 1 && c.x[slive_addr] == 1),
+            1_500_000,
+        ),
+        HostStep::snapshot("wdog_0"),
+        HostStep::wait(600_000),
+        HostStep::snapshot("wdog_1"),
+    ];
+    script_1.extend(hid_a0_steps("rgblim_on", hid_if, 21, 2));
+    script_1.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_rgblim_on",
+            WaitCond::new(|c, _| c.x[0x1F00] == 0x02),
+            800_000,
+        ),
+        HostStep::snapshot("rgb_lim_on"),
+    ]);
+    script_1.extend(hid_a0_steps("rgblim_auto", hid_if, 21, 0));
+    script_1.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_rgblim_auto",
+            WaitCond::new(|c, _| c.x[0x1F00] == 0x20),
+            800_000,
+        ),
+        HostStep::snapshot("rgb_lim_auto"),
+        step_uvc_set("c_mjpg_ring", 2, 0, 1, &make_vs_probe_q(2, 1, 83_333, 7500)),
+        HostStep::hdmi_wait_cond(
+            "wait_mjpg_ring",
+            WaitCond::new(move |c, _| (c.x[0x1F00] & 0x0C) != 0 && c.x[vrun_addr] == 1),
+            1_200_000,
+        ),
+        HostStep::snapshot("mjpg_ring"),
+        step_uvc_set("xu14_1", 14, 4, 0, &[1]),
+        HostStep::hdmi_wait_cond(
+            "wait_frz1",
+            WaitCond::new(|c, _| (c.x[0xF862] & 0x08) == 0x08),
+            1_500_000,
+        ),
+        HostStep::snapshot("mjpg_frz1"),
+        step_uvc_set("xu14_0", 14, 4, 0, &[0]),
+        HostStep::hdmi_wait_cond(
+            "wait_frz0",
+            WaitCond::new(|c, _| (c.x[0xF862] & 0x08) == 0),
+            1_000_000,
+        ),
+        HostStep::snapshot("mjpg_frz0"),
+    ]);
+    script_1.extend(hid_a0_steps("ll1", hid_if, 22, 1));
+    script_1.extend([
+        step_uvc_set("c_yuy2_30", 2, 0, 1, &make_vs_probe_q(1, 1, 333_333, 0)),
+        HostStep::hdmi_wait_cond(
+            "wait_gl_2to1",
+            WaitCond::new(move |c, _| c.x[0x1F00] == 0x02 && c.x[vrun_addr] == 1),
+            1_200_000,
+        ),
+        HostStep::wait(100_000),
+        HostStep::snapshot("gl_2to1"),
+    ]);
+    script_1.extend(hid_a0_steps("ll0", hid_if, 22, 0));
+
+    let mut opts1 = ProfileOptions::v3(4);
+    opts1.max_insns = Some(35_000_000);
+    let res1 = run_profile(code, flash_bytes, script_1, opts1)?;
+    for ptag in ["pll5_a", "pll5_b"] {
+        let xp = &res1.snapshot(ptag)?.x[..];
+        ensure(
+            (xp[0xF00E] & 0x20) == 0x20 && (xp[0xD256] & 0x07) == 0x07,
+            format!(
+                "{target}/{ptag}: pll_s_fixed_5 mismatch F00E=0x{:02X} D256=0x{:02X}",
+                xp[0xF00E], xp[0xD256]
+            ),
+        )?;
+    }
+    ensure(
+        (res1.snapshot("pll5_off")?.x[0xF00E] & 0x20) == 0,
+        format!("{target}: pll_s_enable(5,0) did not clear 0xF00E[5]"),
+    )?;
+    let sw0 = res1.snapshot("wdog_0")?;
+    let sw1 = res1.snapshot("wdog_1")?;
+    ensure(
+        sw0.x[0x1F00] == 0x20 && sw1.m4_f620_strobes == sw0.m4_f620_strobes,
+        format!(
+            "{target}: watchdog strobed 0xF620 in 0x20 bypass: {} -> {}",
+            sw0.m4_f620_strobes, sw1.m4_f620_strobes
+        ),
+    )?;
+    ensure(
+        res1.snapshot("rgb_lim_on")?.x[0x1F00] == 0x02
+            && res1.snapshot("rgb_lim_auto")?.x[0x1F00] == 0x20,
+        format!(
+            "{target}: rgb_limit=on/auto RGB24 PATH_MODE mismatch: on=0x{:02X} auto=0x{:02X}",
+            res1.snapshot("rgb_lim_on")?.x[0x1F00],
+            res1.snapshot("rgb_lim_auto")?.x[0x1F00]
+        ),
+    )?;
+    let xm_ring = &res1.snapshot("mjpg_ring")?.x[..];
+    let xm_f1 = &res1.snapshot("mjpg_frz1")?.x[..];
+    let xm_f0 = &res1.snapshot("mjpg_frz0")?.x[..];
+    ensure(
+        (xm_ring[0x1F00] & 0x0C) != 0
+            && (xm_f1[0xF862] & 0x08) == 0x08
+            && (xm_f1[0xF582] & 0x08) == 0x08
+            && (xm_f0[0xF862] & 0x08) == 0
+            && (xm_f0[0xF582] & 0x08) == 0,
+        format!(
+            "{target}: ring MJPEG 0xF862[3] freeze mismatch: pm=0x{:02X} f1={:02X}/{:02X} f0={:02X}/{:02X}",
+            xm_ring[0x1F00], xm_f1[0xF862], xm_f1[0xF582], xm_f0[0xF862], xm_f0[0xF582]
+        ),
+    )?;
+    let xgl = &res1.snapshot("gl_2to1")?.x[..];
+    let pll3_gl = decode_s_pll3_10k(xgl);
+    let vt_gl = r16(xgl, 0xF63A);
+    ensure(
+        xgl[0x1F00] == 0x02
+            && (xgl[0xF58E] & 0x22) == 0x22
+            && (1115..=1135).contains(&vt_gl)
+            && (pll3_gl - 7425).abs() <= 10,
+        format!(
+            "{target}: V3 2:1 genlock (60->30) mismatch: pm=0x{:02X} F58E=0x{:02X} vt={vt_gl} pll3={pll3_gl}",
+            xgl[0x1F00], xgl[0xF58E]
+        ),
+    )?;
+
+    // 2. V3 aspect_mode (1 aspect & 2 native) across YUY2, NV12, MJPEG-buf, high-fps MJPEG, RGB24, and zeroing/toggles.
+    let mut script_asp = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::ep7_in(500_000),
+        HostStep::hdmi_mode("480p60_rgb", false),
+        HostStep::hdmi_wait_cond("lock_480p", is_locked.clone(), 3_000_000),
+    ];
+    script_asp.extend(hid_a0_steps("asp1", hid_if, 19, 1));
+    script_asp.extend([
+        HostStep::snapshot("pre_yuy2"),
+        step_uvc_set("c_yuy2", 2, 0, 1, &make_vs_probe_q(1, 1, 166_666, 0)),
+        HostStep::wait(250_000),
+        HostStep::snapshot("asp_yuy2"),
+        step_uvc_set("c_nv12", 2, 0, 1, &make_vs_probe_q(3, 1, 166_666, 0)),
+        HostStep::wait(250_000),
+        HostStep::snapshot("asp_nv12"),
+        step_uvc_set("c_mjpg_buf", 2, 0, 1, &make_vs_probe_q(2, 1, 166_666, 7500)),
+        HostStep::wait(250_000),
+        HostStep::snapshot("asp_mjpg_buf"),
+        step_uvc_set("c_mjpg_120", 2, 0, 1, &make_vs_probe_q(2, 1, 83_333, 7500)),
+        HostStep::wait(250_000),
+        HostStep::snapshot("asp_mjpg_120"),
+        step_uvc_set("c_rgb_box", 2, 0, 1, &make_vs_probe_q(4, 1, 333_333, 0)),
+        HostStep::wait(250_000),
+        HostStep::snapshot("asp_rgb_box"),
+    ]);
+    script_asp.extend(hid_a0_steps("asp_rgblim2", hid_if, 21, 2));
+    script_asp.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_rgb_lim_fill",
+            WaitCond::new(move |c, m| {
+                c.x[vrun_addr] == 1 && m.sdram_fills.last().is_some_and(|f| f.word == 0x1010_1010)
+            }),
+            2_000_000,
+        ),
+        HostStep::snapshot("asp_rgb_lim"),
+    ]);
+    script_asp.extend(hid_a0_steps("asp_rgblim0", hid_if, 21, 0));
+    script_asp.extend(hid_a0_steps("asp2", hid_if, 19, 2));
+    script_asp.extend([
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("unplug_1080", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("lock_1080", is_locked.clone(), 3_000_000),
+        step_uvc_set("c_rgb_60", 2, 0, 1, &make_vs_probe_q(4, 1, 166_666, 0)),
+        HostStep::wait(250_000),
+        HostStep::snapshot("asp_rgb_1to1"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("unplug_480b", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_mode("480p60_rgb", false),
+        HostStep::hdmi_wait_cond("lock_480b", is_locked.clone(), 3_000_000),
+        step_uvc_set("c_yuy2_b", 2, 0, 1, &make_vs_probe_q(1, 1, 166_666, 0)),
+        HostStep::hdmi_wait_cond(
+            "wait_yuy2_native",
+            WaitCond::new(|c, _| c.x[0x1F00] == 0x02 && (c.x[0xFCB9] & 0x01) == 0),
+            2_000_000,
+        ),
+        HostStep::snapshot("asp_yuy2_native"),
+    ]);
+    script_asp.extend(hid_a0_steps("asp1_b", hid_if, 19, 1));
+    script_asp.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_rebox",
+            WaitCond::new(|c, _| c.x[0xF59C..0xF5A0] != [0; 4]),
+            1_000_000,
+        ),
+        HostStep::snapshot("asp_yuy2_rebox"),
+    ]);
+    script_asp.extend(hid_a0_steps("asp0", hid_if, 19, 0));
+    script_asp.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_stretch",
+            WaitCond::new(|c, _| c.x[0xF59C..0xF5A0] == [0; 4] && c.x[0xFE9C..0xFEA0] == [0; 4]),
+            1_000_000,
+        ),
+        HostStep::snapshot("asp_stretch"),
+    ]);
+    script_asp.extend(hid_a0_steps("asp1_c", hid_if, 19, 1));
+    script_asp.push(HostStep::hdmi_wait_cond(
+        "wait_asp1_c",
+        WaitCond::new(|c, _| c.x[0xF59C..0xF5A0] != [0; 4]),
+        1_000_000,
+    ));
+    script_asp.extend(hid_a0_steps("raw1", hid_if, 1, 1));
+    script_asp.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_raw_on",
+            WaitCond::new(|c, _| c.x[0xF59C..0xF5A0] == [0; 4] && c.x[0xFE9C..0xFEA0] == [0; 4]),
+            1_000_000,
+        ),
+        HostStep::snapshot("asp_raw_on"),
+    ]);
+    script_asp.extend(hid_a0_steps("raw0", hid_if, 1, 0));
+    script_asp.extend([
+        HostStep::hdmi_wait_cond(
+            "wait_raw_off",
+            WaitCond::new(|c, _| c.x[0x1F00] == 0x02 && c.x[0xF59C..0xF5A0] != [0; 4]),
+            1_000_000,
+        ),
+        HostStep::snapshot("asp_raw_off"),
+    ]);
+    let m_480i = crate::fixtures::hdmi_mode("480p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 480p60_rgb".into()))?
+        .with_overrides(
+            true,
+            &[
+                (0xE09C, 0x0002_120B),
+                (0xE148, 24405u32 << 16),
+                (0xE14C, 858u32 << 16),
+                (0xE15C, 720),
+                (0xE168, 240),
+                (0xE170, 262),
+                (0xE180, 0x0000_110F),
+                (0xE184, (138u32 << 16) | 720),
+                (0xE188, (62u32 << 16) | 19),
+                (0xE18C, (22u32 << 16) | 240),
+                (0xE190, (3u32 << 16) | 4),
+                (0xE194, 15),
+                (0xE198, (138u32 << 16) | 720),
+                (0xE19C, (62u32 << 16) | 19),
+                (0xE3A4, (6u32 << 24) | 0x0008_A800),
+            ],
+        );
+    script_asp.extend(hid_a0_steps("asp2_ilace", hid_if, 19, 2));
+    script_asp.extend([
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("unplug_480i", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_raw_mode("720x480i60", m_480i),
+        HostStep::hdmi_wait_cond("lock_480i", is_locked, 3_000_000),
+        HostStep::hdmi_wait_cond(
+            "wait_480i_native",
+            WaitCond::new(move |c, _| {
+                c.x[vrun_addr] == 1 && (c.x[0xFCB9] & 0x01) == 0 && r16(&*c.x, 0xF616) == 240
+            }),
+            2_000_000,
+        ),
+        HostStep::snapshot("asp_480i_native"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("unplug_end", is_unplugged, 2_000_000),
+        HostStep::wait(80_000),
+        HostStep::snapshot("asp_nosig"),
+    ]);
+
+    let mut opts2 = ProfileOptions::v3(4);
+    opts2.max_insns = Some(50_000_000);
+    let res2 = run_profile(code, flash_bytes, script_asp, opts2)?;
+    let fills_between = |a: &str, b: &str| -> Result<&[crate::periph::SdramFillRec], EmuError> {
+        let sa = res2.snapshot(a)?;
+        let sb = res2.snapshot(b)?;
+        Ok(&sb.sdram_fills[sa.sdram_fills.len()..])
+    };
+    let rd_ofs_zero = |x: &[u8]| x[0xF59C..0xF5A0] == [0; 4] && x[0xFE9C..0xFEA0] == [0; 4];
+
+    // Table-driven mode expectations (mode_tag, prev_tag, exp_pm, exp_y_nz, exp_uv_nz, exp_fill_word)
+    for (tag, prev, exp_pm_mask, exp_pm_val, y_nz, uv_nz, exp_word) in [
+        (
+            "asp_yuy2",
+            "pre_yuy2",
+            0xFFu8,
+            0x02u8,
+            true,
+            false,
+            Some(0x8010_8010u32),
+        ),
+        (
+            "asp_nv12",
+            "asp_yuy2",
+            0xFF,
+            0x10,
+            true,
+            true,
+            Some(0x1010_1010),
+        ),
+        (
+            "asp_mjpg_buf",
+            "asp_nv12",
+            0xFF,
+            0x02,
+            true,
+            false,
+            Some(0x8010_8010),
+        ),
+        (
+            "asp_mjpg_120",
+            "asp_mjpg_buf",
+            0xFF,
+            0x01,
+            false,
+            false,
+            None,
+        ),
+        (
+            "asp_rgb_box",
+            "asp_mjpg_120",
+            0xFF,
+            0x02,
+            true,
+            false,
+            Some(0x0000_0000),
+        ),
+        (
+            "asp_rgb_lim",
+            "asp_rgb_box",
+            0xFF,
+            0x02,
+            true,
+            false,
+            Some(0x1010_1010),
+        ),
+        (
+            "asp_rgb_1to1",
+            "asp_rgb_lim",
+            0xFF,
+            0x20,
+            false,
+            false,
+            None,
+        ),
+        (
+            "asp_yuy2_native",
+            "asp_rgb_1to1",
+            0xFF,
+            0x02,
+            false,
+            false,
+            Some(0x8010_8010),
+        ),
+    ] {
+        let x = &res2.snapshot(tag)?.x[..];
+        ensure(
+            (x[0x1F00] & exp_pm_mask) == exp_pm_val,
+            format!(
+                "{target}/{tag}: PATH_MODE=0x{:02X} (mask 0x{exp_pm_mask:02X} != 0x{exp_pm_val:02X})",
+                x[0x1F00]
+            ),
+        )?;
+        ensure(
+            (x[0xF59C..0xF5A0] != [0; 4]) == y_nz && (x[0xFE9C..0xFEA0] != [0; 4]) == uv_nz,
+            format!(
+                "{target}/{tag}: rd_ofs mismatch F59C={:02X?} FE9C={:02X?}",
+                &x[0xF59C..0xF5A0],
+                &x[0xFE9C..0xFEA0]
+            ),
+        )?;
+        if let Some(w) = exp_word {
+            let delta = fills_between(prev, tag)?;
+            ensure(
+                delta.iter().any(|f| f.word == w),
+                format!("{target}/{tag}: missing SDRAM fill word 0x{w:08X} in {delta:?}"),
+            )?;
+        }
+    }
+
+    // YUY2 wrap tail fill verification & NV12 WIN1_END / non-overlapping Y+UV fills.
+    let y_fills = fills_between("pre_yuy2", "asp_yuy2")?;
+    ensure(
+        y_fills
+            .iter()
+            .any(|f| f.base + f.cnt == 0x20_0000 && f.cnt < 0x10_0000),
+        format!("{target}/asp_yuy2: missing small wrap-tail Fill DMA: {y_fills:?}"),
+    )?;
+
+    let x_nv = &res2.snapshot("asp_nv12")?.x[..];
+    let win1_end_y = r24(x_nv, 0xF584);
+    let uv_start = r24(x_nv, 0xFE91);
+    let uv_end = r24(x_nv, 0xFE84);
+    ensure(
+        x_nv[0xF5BF] == 0x00 && win1_end_y < uv_start && uv_end >= uv_start,
+        format!(
+            "{target}/asp_nv12: NV12 window overlap/dual mismatch: F5BF=0x{:02X} end_y=0x{win1_end_y:06X} uv=0x{uv_start:06X}..0x{uv_end:06X}",
+            x_nv[0xF5BF]
+        ),
+    )?;
+    let nv_fills = fills_between("asp_yuy2", "asp_nv12")?;
+    let nv_y_fills: Vec<_> = nv_fills.iter().filter(|f| f.word == 0x1010_1010).collect();
+    let nv_uv_fills: Vec<_> = nv_fills.iter().filter(|f| f.word == 0x8080_8080).collect();
+    ensure(
+        !nv_y_fills.is_empty() && !nv_uv_fills.is_empty(),
+        format!("{target}/asp_nv12: missing Y/UV fills: {nv_fills:?}"),
+    )?;
+    for yf in &nv_y_fills {
+        for uvf in &nv_uv_fills {
+            let y_hi = yf.base + yf.cnt;
+            let uv_hi = uvf.base + uvf.cnt;
+            ensure(
+                y_hi <= uvf.base || uv_hi <= yf.base,
+                format!("{target}/asp_nv12: overlapping Y ({yf:?}) and UV ({uvf:?}) Fill DMA"),
+            )?;
+        }
+    }
+
+    // Zeroing & live toggle checks.
+    ensure(
+        res2.snapshot("asp_yuy2_rebox")?.x[0xF59C..0xF5A0] != [0; 4]
+            && res2.snapshot("asp_raw_off")?.x[0x1F00] == 0x02
+            && res2.snapshot("asp_raw_off")?.x[0xF59C..0xF5A0] != [0; 4],
+        format!("{target}: rebox/raw_off did not re-enable aspect offsets"),
+    )?;
+    for ztag in ["asp_stretch", "asp_raw_on", "asp_nosig"] {
+        let xz = &res2.snapshot(ztag)?.x[..];
+        ensure(
+            rd_ofs_zero(xz),
+            format!(
+                "{target}/{ztag}: non-zero rd_ofs F59C={:02X?} FE9C={:02X?}",
+                &xz[0xF59C..0xF5A0],
+                &xz[0xFE9C..0xFEA0]
+            ),
+        )?;
+    }
+
+    let x480i = &res2.snapshot("asp_480i_native")?.x[..];
+    ensure(
+        x480i[0x1F00] == 0x02
+            && r16(x480i, 0xF616) == 240
+            && r16(x480i, 0xF626) == 540
+            && r16(x480i, 0xF628) == 1080,
+        format!(
+            "{target}/asp_480i_native: interlaced native 1:1 scaler mismatch: pm=0x{:02X} sc1_h={} sc2_in_h={} sc2_out_h={}",
+            x480i[0x1F00],
+            r16(x480i, 0xF616),
+            r16(x480i, 0xF626),
+            r16(x480i, 0xF628)
+        ),
+    )?;
+
+    println!(
+        "PASS M5 Check 15 ({target} M5b V3 regressions): pll5_fixed=OK, wdog_0x20_gate=OK, rgb_limit_bypass=OK, 0xF862_freeze=OK, 2to1_genlock=OK, aspect_mode(YUY2/NV12/MJPEG/highfps/RGB24/480i_native/zeroing)=OK"
+    );
+    Ok(())
+}
+
 pub fn run(args: &M5Args) -> Result<(), EmuError> {
     let code = fs::read(&args.code).map_err(|source| EmuError::IoPath {
         path: args.code.clone(),
@@ -5737,6 +6262,7 @@ pub fn run(args: &M5Args) -> Result<(), EmuError> {
             check12_s_bringup_regressions(&code, &flash_bytes, &syms, target)?;
             check13_m1_m2_regressions(&code, &flash_bytes, &syms, target)?;
             check14_open_ms2130_issue26_720p_dvi_1080p50(&code, &flash_bytes, &syms, target)?;
+            check15_v3_aspect_and_m5b_regressions(&code, &flash_bytes, &syms, target, var.hid_if)?;
             Ok(())
         })();
 

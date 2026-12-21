@@ -322,6 +322,10 @@ fn suite3_four_mode_matrix(
         .get("_raw_bypass_mode")
         .ok_or_else(|| EmuError::Assertion("missing _raw_bypass_mode".into()))?
         as u16;
+    let in_timing_addr = *syms
+        .get("_in_timing")
+        .ok_or_else(|| EmuError::Assertion("missing _in_timing".into()))?
+        as usize;
 
     let is_locked_unmuted = WaitCond::new(move |c: &C51, _m: &ChipModel| {
         c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
@@ -514,6 +518,15 @@ fn suite3_four_mode_matrix(
         "4K60 Y420 scale mismatch"
     );
     ensure!(x4k60[0xF6E9] == 0x00, "4K60 Y420 video still muted");
+    let pix_1080 = r16(x, in_timing_addr + 9);
+    let pix_4k30 = r16(x4k30, in_timing_addr + 9);
+    let pix_4k60 = r16(x4k60, in_timing_addr + 9);
+    ensure!(
+        (14700..=15000).contains(&pix_1080)
+            && (7350..=7500).contains(&pix_4k30)
+            && (14700..=15000).contains(&pix_4k60),
+        "4K predec pixclk >>= 2 mismatch: 1080p={pix_1080}, 4k30={pix_4k30}, 4k60={pix_4k60}"
+    );
 
     println!(
         "PASS M2 Suite 3 (4-mode matrix + DVI RGB fix + PU VEHC + Raw/Bypass): 1080p60/720p60-DVI/4K30-444/4K60-420/Raw=OK, max_SP=0x{:02X}",

@@ -1191,6 +1191,7 @@ pub struct ChipModel {
     pub wait_reenum_target: Option<usize>,
     pub wait_cold_reset: bool,
     pub cold_reset_triggered: Option<u64>,
+    pub v2_maskrom_remap_hazard: Option<u16>,
     pub cold_reset_events: Vec<ColdResetEvent>,
     last_ea_state: bool,
     pub f21e_writes: Vec<u8>,
@@ -1463,6 +1464,7 @@ impl ChipModel {
             wait_reenum_target: None,
             wait_cold_reset: false,
             cold_reset_triggered: None,
+            v2_maskrom_remap_hazard: None,
             cold_reset_events: Vec::new(),
             last_ea_state: false,
             f21e_writes: Vec::new(),
@@ -3730,8 +3732,17 @@ impl ChipModel {
             0xFF if is_full && matches!(addr, 0xFF11 | 0xFF12 | 0xFF13 | 0xFFFF) => {
                 self.record_cold_reset_event(cpu, ColdResetEventKind::XdataWrite { addr, val });
                 if !is_s
+                    && addr == 0xFF11
+                    && (val & 0x01) == 0
+                    && cpu.cur_pc < 0xFB00
+                    && self.v2_maskrom_remap_hazard.is_none()
+                {
+                    self.v2_maskrom_remap_hazard = Some(cpu.cur_pc);
+                }
+                if !is_s
                     && addr == 0xFFFF
                     && (val & 0x01) != 0
+                    && self.v2_maskrom_remap_hazard.is_none()
                     && self.cold_reset_triggered.is_none()
                 {
                     self.cold_reset_triggered = Some(cpu.icount);
@@ -4248,10 +4259,15 @@ mod tests {
         m.xwrite(&mut cpu, 0xF21B, 0x00);
         m.xwrite(&mut cpu, 0xF20E, 0x18);
         m.xwrite(&mut cpu, 0xF00B, 0xFC);
+        cpu.cur_pc = 0xFBE6;
         m.xwrite(&mut cpu, 0xFF13, 0x00);
+        cpu.cur_pc = 0xFBF1;
         m.xwrite(&mut cpu, 0xFF12, 0x00);
+        cpu.cur_pc = 0xFBF4;
         m.xwrite(&mut cpu, 0xFF11, 0x00);
+        assert!(m.v2_maskrom_remap_hazard.is_none());
         assert!(m.cold_reset_triggered.is_none());
+        cpu.cur_pc = 0xFBFB;
         m.xwrite(&mut cpu, 0xFFFF, 0x01);
         assert!(m.cold_reset_triggered.is_some());
 
@@ -4338,6 +4354,18 @@ mod tests {
             ]
         );
         assert!(!m.cold_reset_events.last().unwrap().ea);
+
+        // Clearing 0xFF11 below 0xFB00 remaps V2 Mask ROM over the PC before 0xFFFF=1 fetches.
+        let mut cpu_bad = C51::new(&[0x00]);
+        let mut cfg_bad = ChipModelConfig::v2(4);
+        cfg_bad.writable_flash = true;
+        let mut m_bad = ChipModel::new(&mut cpu_bad, cfg_bad, vec![0xFFu8; 0x100], Vec::new());
+        cpu_bad.cur_pc = 0xDA85;
+        m_bad.xwrite(&mut cpu_bad, 0xFF11, 0x00);
+        cpu_bad.cur_pc = 0xDA8C;
+        m_bad.xwrite(&mut cpu_bad, 0xFFFF, 0x01);
+        assert_eq!(m_bad.v2_maskrom_remap_hazard, Some(0xDA85));
+        assert!(m_bad.cold_reset_triggered.is_none());
     }
 
     #[test]

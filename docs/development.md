@@ -108,7 +108,7 @@ Set `-Dchip` to a chip name to compose a single custom firmware image using thes
 | `-Duac_6ch` / `-Duac_6ch_24bit` | `false` / `true` | Expose 6ch (5.1) 16-bit or 24-bit UAC Alt 1 + 6ch EDID (S-series only) |
 | `-Duac_out` | `false` / `true` | Expose UAC 1.0 Audio OUT to CJC8988 headphone DAC (`ms2131s` only) |
 | `-Dnosig` | `colorbar`, `hold_stream`, `hud` | No-signal policy (`hud` is V3-only and mutually exclusive with `-Dosd`/`-Dsplash`) |
-| `-Draw_bypass` | `0..3` | Raw bypass bitmask |
+| `-Draw_bypass` | `0..3` | Raw bypass bitmask (`bit 0` = VEHC / 1:1 bypass, `bit 1` = raw 4:2:2 / RGB24, `3` = both) |
 | `-Dname` | String | Override composed firmware artifact basename (without `.bin`) |
 
 ### Built-In Presets
@@ -118,11 +118,11 @@ Custom combinations (such as `-Duac_6ch_24bit=true`, `-Dnosig=hold_stream`, `-Ds
 
 | Image | Chip | Layout | Features |
 |---|---|---|---|
-| `ms2130.bin` | MS2130 | V2 flat | YUY2/MJPEG, V2 HW aspect, UVC XU, runtime config/EDID/nosig, SPI UID, NVS, boot-loop guard |
-| `ms2131.bin` | MS2131 | V2 flat | +HDMI TX, CJC8988, runtime SPDIF, UVC XU, SPI UID, NVS |
-| `ms2130s.bin` | MS2130S | V3b (+OSD) | +NV12/RGB24, raster Q-table, UVC XU, V3b OSD splash, AV pattern gen, live OSD, NVS |
-| `ms2131s.bin` | MS2131S | V3b (+OSD) | +HDMI TX, CJC8988, 48 MHz CPU, runtime SPDIF, UVC XU, V3b OSD splash, UAC OUT, mixer, AV pattern gen, live OSD, NVS |
-| `ms2131s-6ch.bin` | MS2131S | V3b (+OSD) | 6ch (5.1) 16-bit UAC IN Alt 1 + 6ch EDID, UVC XU, V3b OSD splash, NVS |
+| `ms2130.bin` | MS2130 | V2 flat | YUY2/MJPEG, `640x360`, V2 HW aspect, UVC XU, runtime config/EDID/nosig, SPI UID, NVS, boot-loop guard |
+| `ms2131.bin` | MS2131 | V2 flat | +HDMI TX, `TX_VSIF_PASSTHROUGH`, CJC8988, runtime SPDIF, `640x360`, UVC XU, SPI UID, NVS |
+| `ms2130s.bin` | MS2130S | V3b (+OSD) | +NV12/RGB24, V3 HW aspect, raster Q-table, UVC XU, V3b OSD splash, AV pattern gen, live OSD, NVS |
+| `ms2131s.bin` | MS2131S | V3b (+OSD) | +HDMI TX, CJC8988, 48 MHz CPU, runtime SPDIF, V3 HW aspect, UVC XU, V3b OSD splash, UAC OUT, mixer, AV pattern gen, live OSD, NVS |
+| `ms2131s-6ch.bin` | MS2131S | V3b (+OSD) | 6ch (5.1) 16-bit UAC IN Alt 1 + 6ch EDID, UAC OUT, V3 HW aspect, UVC XU, V3b OSD splash, NVS |
 | `ms2131s-hud.bin` | MS2131S | V3a | Live no-signal diagnostic HUD overlay (mutually exclusive with OSD), UVC XU, UAC OUT, NVS |
 
 ### Test Suites and Emulator Subcommands
@@ -144,7 +144,7 @@ The built-in 8051 test runner (`build/ms213x-test`) exposes nine verification mo
 | `m2` | V2 HDMI RX, PHY IREG, EDID, telemetry, preemption |
 | `m3` | V2 MJPEG, scaler, UAC/ACR/AUPLL, HDMI TX/DDC |
 | `m4` | Cross-target stress (lock, format switches, zlen bursts, hotplug, loop EDID, 4-vector IRQ HID) |
-| `m5` | V3 banked core, banking IRQ fault injection, negative Report-0 flash safety, 2-stage scaler, NV12/RGB24, 4-alt UAC, V3b OSD |
+| `m5` | V3 banked core, banking IRQ fault injection, negative Report-0 flash safety, 2-stage scaler, V3 HW aspect, NV12/RGB24, 4-alt UAC, V3b OSD |
 | `cfg` | `MSCF` patching, `0xA0` config/NVS, raw bypass, UVC XU CS 1..16, TX/privacy E2E |
 | `flash` | USB reflashing, `0xFC` recovery, `P2.1` cold-boot, NVS rollover and power-cut |
 | `codec` | MS2131 (`--v2`, `P2.1`) and MS2131S (`P0.6`) CJC8988 bit-banged I2C and mic-jack debounce |
@@ -162,10 +162,10 @@ Modules are partitioned across `HOME` (always-mapped and ISR-reachable code) and
 
 | Segment | Compiler Flags | Modules (`meson.build`) |
 |---|---|---|
-| `HOME` (startup / main) | `--model-large` (V2) / `--model-huge` (V3) | `crt_ms213x*.asm`, `main.c`, `board.c`, `reg_ops.c` |
+| `HOME` (startup / main) | `--model-large` (V2) / `--model-huge` (V3) | `crt_ms213x*.asm`, `main.c`, `board.c`, `reg_ops.c`, plus `board_init.c`, `mjpeg.c`, and `edid.c` (`CONST` in `HOME`) on V3 |
 | `HOME` (ISR-reachable) | `--nooverlay` (0 `OSEG`, `MS_NONBANKED`) | `irq.c`, `sfr_win.c`, `spi.c`, `dwc3.c`, `usb.c`, `usb_desc.c`, `cfg_blob.c`, `cfg.c`, `hid.c`, `uvc.c`, `uac.c`, `testgen_isr.c` and `testgen_isr_asm.asm` (V3) |
-| `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg BANK0_CONST` | `video_common.c`, `video_v2.c`/`video_v3.c`, `scaler_v2.c`/`scaler_v3.c`, `mjpeg.c`, `cfg_nvs.c`, plus `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`), `edid_filter.c` (TX) |
-| `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg BANK1_CONST` | `hdmi_rx.c`, `edid.c` (`CONST` in `HOME`), `audio_common.c`, `audio_v2.c`/`audio_v3.c`, `codec_v2.c` (MS2131), plus `dwc3_init.c`, `testgen.c` and `testgen_asm.asm` (V3), `codec_cjc8988.c` (MS2131S), `hdmi_tx.c` (TX) |
+| `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg BANK0_CONST` | `video_common.c`, `video_v2.c`/`video_v3.c`, `scaler_v2.c`/`scaler_v3.c`, plus `board_init.c`, `mjpeg.c`, `cfg_nvs.c` (V2), `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`), `edid_filter.c` (TX) |
+| `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg BANK1_CONST` | `hdmi_rx.c`, `edid.c` (`CONST` in `HOME` on V2), `audio_common.c`, `audio_v2.c`/`audio_v3.c`, `codec_v2.c` (MS2131), plus `dwc3_init.c`, `cfg_nvs.c`, `testgen.c` and `testgen_asm.asm` (V3), `codec_cjc8988.c` (MS2131S), `hdmi_tx.c` (TX) |
 
 ### Memory and Bank Budgets
 
@@ -334,7 +334,7 @@ ms213xtool image patch build/artifacts/ms2131s.bin custom.bin \
 ## Backup, Flashing, and Recovery
 
 Always capture and hash a full SPI flash backup before writing new firmware.
-`ms213xtool flash write` performs 4 KiB sector-only erases (preserving serial numbers and OSD slots) and verifies 100% SHA-256 readback.
+`ms213xtool flash write` performs 4 KiB sector-only erases (preserving V2 `0x00FC40..0x00FFFF` 8-byte binary `0..9` serials, V3 `0x018040..0x018FFF` 16-byte ASCII `'0'..'9'` serials across V3a and V3b after SHA-256 verification, and OSD slots) and verifies 100% SHA-256 readback.
 
 1. **Back up SPI flash via recovery mode** (preserves serials and OSD slots):
 

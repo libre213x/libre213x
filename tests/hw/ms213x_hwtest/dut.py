@@ -23,8 +23,7 @@ MIN_OPEN_POLL_MS = 100
 MIN_STOCK_POLL_MS = 200
 
 # Register regions with hardware hazards on specific chips/firmwares.
-TX_MMIO_START = 0xFB00
-TX_MMIO_END = 0xFDFF
+TX_MMIO_RANGES = ((0xFB00, 0xFBFF), (0xFD00, 0xFDFF))
 V2_SINGLE_BYTE_START = 0xF800
 V2_SINGLE_BYTE_END = 0xF83F
 
@@ -417,11 +416,13 @@ def validate_xdata_read(profile: DutProfile, addr: int, length: int) -> None:
     if addr < 0x0100 or end > 0xFFFF:
         raise GuardViolationError(f"XDATA read out of range: 0x{addr:04X}..0x{end:04X}")
 
-    # Never touch HDMI TX MMIO (0xFB00..0xFDFF) on non-TX chips.
-    if not profile.has_tx and not (end < TX_MMIO_START or addr > TX_MMIO_END):
-        raise GuardViolationError(
-            f"blocked TX MMIO read 0x{addr:04X}..0x{end:04X} on non-TX chip {profile.model}"
-        )
+    # Never touch HDMI TX MMIO (0xFB00..0xFBFF, 0xFD00..0xFDFF) on non-TX chips.
+    if not profile.has_tx:
+        for start, stop in TX_MMIO_RANGES:
+            if not (end < start or addr > stop):
+                raise GuardViolationError(
+                    f"blocked TX MMIO read 0x{addr:04X}..0x{end:04X} on non-TX chip {profile.model}"
+                )
 
     # On V2 chips, 0xF800..0xF83F must only be accessed single-byte at a time.
     if (
@@ -482,8 +483,6 @@ def profile_from_info_and_sysfs(
         elif isinstance(caps2_obj, int):
             caps2_raw = caps2_obj
             supports_cold_reset = bool(caps2_raw & 0x01)
-    if family != "v3":
-        supports_cold_reset = False
 
     info_block = info.get("info_block") or {}
     fw_date = str(info_block.get("fw_build_date") or "")

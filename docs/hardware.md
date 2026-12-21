@@ -68,8 +68,8 @@ The MS213x family spans two silicon generations (V2 non-S and V3 S-series) and t
 |---|---|---|---|---|---|---|
 | MS2130 | `345f:2130` | `A7`/`B7 13 0A` | 24 MHz | 64 KiB flat, V2 (`<= 0xFC00` B code) | YUY2, MJPEG, V2 HW aspect borders | QFN-64 |
 | MS2131 | `345f:2131` | `A7`/`B7 13 0A` | 24 MHz | 64 KiB flat, V2 (`<= 0xFC00` B code) | +HDMI TX loop-out, HW DDC, SPDIF/I2S, CJC8988, 8 GPIO | LQFP-100 |
-| MS2130S | `345f:2132` | `C7 13 0A` | 24 MHz | 96 KiB banked, V3a (98,356 B) / V3b (116,736 B) | +NV12, RGB24, 6ch UAC, raster Q-table, V3b OSD | QFN-64 |
-| MS2131S | `345f:2133` | `C7 13 0A` | 48 MHz | 96 KiB banked, V3a (98,356 B) / V3b (116,736 B) | +NV12, RGB24, 6ch UAC, HDMI TX, CJC8988, 10 GPIO | LQFP-100 |
+| MS2130S | `345f:2132` | `C7 13 0A` | 24 MHz | 96 KiB banked, V3a (98,356 B) / V3b (116,736 B) | +NV12, RGB24, 6ch UAC, raster Q-table, V3b OSD, V3 HW aspect (`stretch`/`aspect`/`native 1:1`) | QFN-64 |
+| MS2131S | `345f:2133` | `C7 13 0A` | 48 MHz | 96 KiB banked, V3a (98,356 B) / V3b (116,736 B) | +NV12, RGB24, 6ch UAC, V3 HW aspect (`stretch`/`aspect`/`native 1:1`), HDMI TX, CJC8988, 10 GPIO | LQFP-100 |
 
 ### Die Identification
 
@@ -91,7 +91,7 @@ All four chips share the same RAM-copy boot model and package limits:
 
 - **RAM-copy boot (no XIP)**: At reset, the Mask ROM copies the firmware payload from external SPI NOR into internal code SRAM (64 KiB flat on V2, 96 KiB banked on V3) before jumping to `CODE 0x0000`.
 - **Flash capacity limit**: Larger external SPI NOR chips expand only auxiliary asset storage (such as V3b OSD splash slots and 2-sector SPI NVS) and never increase executable code size.
-- **Cold-reset reload**: Both V2 and V3 support atomic Mask ROM cold reset over USB without unplugging.
+- **Cold-reset reload**: Both V2 and V3 support atomic Mask ROM cold reset over USB without unplugging. On V2, Mask ROM is a full UVC/UAC/HID image extending past `0xE5B7` (unlike V3's small low-`HOME` Mask ROM), so V2 links `.area COLD_RST` pinned at `0xFBE6..0xFBFE` (`-Wl-bCOLD_RST=0xFBE6`, `< 0xFC00`) so `0xFF11 = 0` never remaps Mask ROM over the running PC before `0xFFFF = 1` fetches.
 
 ### Hardware-Absent and Silicon-Impossible Features
 
@@ -136,12 +136,12 @@ Board-level pin assignments across MS2130/MS2131 and S-series PCBs:
 | Pin | Dir Bit | Role |
 |---|---|---|
 | `P0.6` | `P1.6` | MS2131S mic jack detect input (active-low, 20-tick debounce in `audio_codec_poll()`). Never touch `P0` on MS2131 |
-| `P2.0` | `P3.0` | Status LED output driven high at boot |
+| `P2.0` | `P3.0` | Output driven high at boot (`P3.0 = 0`). `MS2131` only: active-low USB streaming status LED; idle output high on `MS2130`, `MS2130S`, and `MS2131S` |
 | `P2.1` | `P3.1` | Pull-up input (`P3_CFG[1] = 1`). MS2131 active-high mic jack detect (when CJC8988 `0x34` ACKs). Optional active-low privacy blanking toggle button on S-series (`tx blank --button on`, 50 ms debounce). Also tied low as HDCP strap on many V2 and MS2130S boards (ignored at cold boot, `345f:0001` entered only via HID `0xFC`) |
 | `P2.2` | `P3.2` | SPI NOR CS# (active-low, `P3.2 = 0` output, `P2.2 = 1` idle high) |
 | `P2.3` | `P3.3` | CJC8988 bit-banged I2C SDA (`P2.3` `SDA_IN`, `P3.3` open-drain `SDA`, MS2131 and MS2131S, shared with SPI bus pins) |
 | `P2.4` | `P3.4` | CJC8988 bit-banged I2C SCL (`P2.4` `SCL_IN`, `P3.4` open-drain `SCL`, MS2131 and MS2131S, shared with SPI bus pins) |
-| `P2.6`, `P2.7` | `P3.6`, `P3.7` | Inputs released high at boot |
+| `P2.6`, `P2.7` | `P3.6`, `P3.7` | `MS2131` only: outputs (`P3.6 = 0`, `P3.7 = 0`, driven high at boot) for active-low status LEDs (`P2.6` = HDMI OUT HPD, `P2.7` = HDMI IN signal). Released as inputs (`P3.6 = 1`, `P3.7 = 1`) and never driven on `MS2130`, `MS2130S`, and `MS2131S` |
 
 ## 8051 Memory Architecture and Code Banking
 
@@ -172,9 +172,9 @@ Container header fields and checksums are documented in [usb-hid-flash.md](usb-h
 ```text
 V2 Flat (MS2130 / MS2131):
   0x00000..0x0002F    48 B        Header (mirrored to XDATA 0x1FD0..0x1FFF)
-  0x00030..+N-1       <= 63 KiB   CODE 0x0000..N-1 (flat)
+  0x00030..+N-1       <= 63 KiB   CODE 0x0000..N-1 (flat, COLD_RST pinned at 0xFBE6..0xFBFE)
   +0x0000..+0x0003    4 B         Trailer (BE16 hsum16, BE16 csum16)
-  0x0FC40..0x0FC47    8 B         Factory ASCII USB serial
+  0x0FC40..0x0FC47    8 B         Factory binary USB serial (0..9; 0x00FC40..0x00FFFF preserved on erase)
 
 V3 Banked (MS2130S / MS2131S):
   0x00000..0x0002F    48 B        Header (mirrored to XDATA 0x1FD0..0x1FFF)
@@ -183,7 +183,7 @@ V3 Banked (MS2130S / MS2131S):
   0x10000..0x1002F    48 B        BANK0 0xFFD0..0xFFFF (MUST mirror HOME 0x7FD0..0x7FFF)
   0x10030..0x1802F    32 KiB      BANK1 0x8000..0xFFFF (SFR 0xFF == 1)
   0x18030..0x18033    4 B         Trailer (V3a = 98,356 B)
-  0x18040..0x1804F    16 B        Open-FW ASCII USB serial slot (preserved on erase)
+  0x18040..0x1804F    16 B        Open-FW ASCII USB serial ('0'..'9', or 8 B fallback; 0x018040..0x018FFF preserved across V3a/V3b erase)
   0x1A000..0x1C719    10,010 B    V3b OSD splash slot 0 (260x77 4bpp, V3b = 116,736 B)
 ```
 
@@ -365,7 +365,7 @@ Compare V2 and V3 base addresses below before porting or auditing register acces
 | Input format staging | `0xF030..0xF03A` | `0xF130..0xF136` | `0xF03C`/`0xF03D` remain shared |
 | USB audio/video streamer | `0xF100..0xF16F` | `0xF700..0xF76F` | Shifted `+0x600`. `0xF120..0xF12A` becomes SDRAM fill DMA and `0xF160..0xF16F` is an identity LUT on V3 (V2 `0xF700..0xF7EF` is an idle SVGA block) |
 | Scaler and OTG | `0xF601..0xF66B` (1-stage) | `0xF604..0xF665` (2-stage) | Overlapping addresses (`0xF622..0xF628`, `0xF660`) change meaning |
-| VEHC picture controls | `0xF6B0..0xF6EA` | `0xFC80..0xFCC7` | Shifted `+0x5D0`, V3 adds relocated aspect borders `0xFCBF..0xFCC7` |
+| VEHC picture controls | `0xF6B0..0xF6EA` | `0xFC80..0xFCDF` | Shifted `+0x5D0`, V3 adds RO live measured raster `0xFCBF..0xFCC2` and post-VEHC 3x3 + offset CSC matrix `0xFCC7..0xFCDF` (`0xFCC7[1]` bypass) |
 | MJPEG encoder | `0xF800..0xF82B` (1-slice) | `0xFE00..0xFE67` (8-slice) | Shifted `+0x600`, adds slice banks `0xFE30..0xFE67` |
 | SDRAM windows 2 and 3 | Unused | `0xF860..0xF89F`, `0xFE80..0xFEBF` | Direct MJPEG ring (Win 2) and NV12 UV plane (Win 3) |
 | Boot, reset, and CPU clock | `0xFF10..0xFF13`, `0xFFFF` | `SFR 0xFD`, `0xFA`, `0xFE`, `0xFC` | `0xFF10..0xFF13` undecoded (`0xFF`) on V3 |

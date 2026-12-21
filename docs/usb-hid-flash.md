@@ -71,12 +71,12 @@ Descriptors are generated from `firmware/data/usb_descriptors.json` by `tools/ge
 | IF 4 (AS OUT, `MS_UAC_OUT=1`) | UAC Adaptive Iso OUT (`0x02`, `bmAttributes = 0x09`) | Headphone DAC playback via `FU(5, Master Mute)` |
 | IF 4 (or IF 5 with `MS_UAC_OUT=1`) | HID Intr IN (`0x84`) | Vendor command channel |
 
-UVC video formats (`bFormatIndex`) exposed on IF 1 (`640x360` added on V3, `1440p30` RGB24, V2 `1440p30` YUY2/MJPEG):
+UVC video formats (`bFormatIndex`) exposed on IF 1 (`640x360` added on both V2 and V3, `1440p30` RGB24, V2 `1440p30` YUY2/MJPEG, V3 HS `1440p30` MJPEG):
 
 | `bFormatIndex` | Format | V2 Frame Caps | V3 (SS) Frame Caps |
 |---|---|---|---|
-| `1` | YUY2 | 6 frames, `<= 2560x1440@30` | 8 frames (`+640x360`), `<= 4K25 / 1440p50` |
-| `2` | MJPEG | 6 frames, `<= 2560x1440@30` | 9 frames (`+640x360`), `<= 1080p240 / 1440p144 / DCI 4K60` |
+| `1` | YUY2 | 7 frames (`+640x360`), `<= 2560x1440@30` | 8 frames (`+640x360`), `<= 4K25 / 1440p50` |
+| `2` | MJPEG | 7 frames (`+640x360`), `<= 2560x1440@30` | 9 frames (`+640x360`), `<= 1080p240 / 1440p144 / DCI 4K60` |
 | `3` | NV12 | - | 8 frames (`+640x360`), `<= 1080p120 / 1440p60 / 4K30` |
 | `4` | RGB24 | - | 7 frames (`+640x360`), `<= 2560x1440@30 / 1080p60` |
 
@@ -89,11 +89,11 @@ UVC Processing Unit (`PU(2)`) controls:
 | Hue | `0x06` | `0..100` (default `50`) | All targets |
 | Saturation | `0x07` | `0..100` (default `50`) | All targets |
 | Sharpness | `0x08` | `0..1` | All targets |
-| Backlight Compensation | `0x01` | `0..2` | V2 only (`bmControls = [0x1F, 0x01]`), mapped to `cfg_live.aspect_mode` |
+| Backlight Compensation | `0x01` | `0..2` | V2 and V3 non-demo (`bmControls = [0x1F, 0x01]`), mapped to `cfg_live.aspect_mode` |
 
 ### Optional UVC Extension Unit (`XU(4)`)
 
-Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"MS213XCFGXU00001"`), `XU(4)` uses `bControlSize = 2` to expose up to 16 controls (`CS 1..8` original `MSCF` keys, expanded with `CS 9..16` and `UVC_ERR_NOT_READY = 0x01`). `tools/gen_fw_data.py` clears `CS 7` on V3 at build time, and `usb_desc_unpack()` in `firmware/src/usb.c` masks `bmControls` per build (`CS 5` SPDIF bit `0x10` and `CS 7` `aspect_mode` bit `0x40` in byte 0, `CS 12` `tx_privacy` bit `0x08` and `CS 13` `tx_audio_src` bit `0x10` in byte 1):
+Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"MS213XCFGXU00001"`), `XU(4)` uses `bControlSize = 2` to expose up to 16 controls (`CS 1..8` original `MSCF` keys, expanded with `CS 9..16` and `UVC_ERR_NOT_READY = 0x01`). `tools/gen_fw_data.py` enables all 16 bits in `bm_controls` (`0xFF, 0xFF`), and `usb_desc_unpack()` in `firmware/src/usb.c` masks `bmControls` per build (`CS 5` SPDIF bit `0x10` and `CS 7` `aspect_mode` bit `0x40` in byte 0, `CS 12` `tx_privacy` bit `0x08` and `CS 13` `tx_audio_src` bit `0x10` in byte 1):
 
 | XU `CS` | `MSCF` Key / Kind | Field | Len / Access | Range / Encoding |
 |---|---|---|---|---|
@@ -102,15 +102,15 @@ Enabled with `-Dxu=true` (on by default in all 6 release presets, GUID ASCII `"M
 | `3` | Key `2` | `sharpness` | 1 B R/W | `0..1` |
 | `4` | Key `3` | `mjpeg_q_default` | 1 B R/W | `0` auto, `1..4` Q0..Q3 |
 | `5` | Key `5` | `spdif_out_mode` | 1 B R/W | `0..1` (`0` max if unsupported) |
-| `6` | Key `6` | `edid_mode` | 1 B R/W | `0` auto DDC, `1` fallback |
-| `7` | Key `19` | `aspect_mode` | 1 B R/W | `0` stretch, `1` aspect, `2` native (V2 only, `0` max on V3) |
+| `6` | Key `6` | `edid_mode` | 1 B R/W | `0` auto DDC, `1` fallback (TX-only `MS2131`/`MS2131S`; `CFG_ERR_UNSUPPORTED` on `MS2130`/`MS2130S`) |
+| `7` | Key `19` | `aspect_mode` | 1 B R/W | `0` stretch, `1` aspect, `2` native (V2 and V3 non-demo; `0` max if `!MS_ASPECT_CAPABLE`) |
 | `8` | Key `20` | `deinterlace` | 1 B R/W | `0` auto, `1` bypass |
 | `9` | Key `4` | `mjpeg_vehc_mode` | 1 B R/W | `0` neutral desktop, `1` stock midpoint |
 | `10` | Key `21` | `rgb_limit` | 1 B R/W | `0` auto, `1` off (full), `2` on (limited) |
 | `11` | Key `22` | `low_latency` | 1 B R/W | `0` auto, `1` genlock |
 | `12` | Live ctrl | `tx_privacy` | 1 B R/W | Bitmask: `b0` TX blank, `b1` TX audio mute, `b2` capture blank, `b3` GCP AVMUTE (`max = 0x0F` TX chips, `0x04` capture-only) |
 | `13` | Live ctrl | `tx_audio_src` | 1 B R/W | `0` hdmi, `1` mic, `2` line, `3` i2s2 (S-series TX only, `max = 0` elsewhere) |
-| `14` | Live ctrl | `freeze_frame` | 1 B R/W | `0` live, `1` freeze SDRAM capture writes (`0xF582[3]` + V3 NV12 `0xFE82[3]`, no-op in zero-SDRAM RGB24 `PATH_MODE = 0x20`) |
+| `14` | Live ctrl | `freeze_frame` | 1 B R/W | `0` live, `1` freeze SDRAM capture writes (`0xF582[3]` + V3 NV12 `0xFE82[3]` + V3 ring MJPEG `0xF862[3]`, no-op in zero-SDRAM RGB24 `PATH_MODE = 0x20`) |
 | `15` | Telemetry | `rx_telemetry` | 8 B R/O | `GET_LEN = 8`, `GET_INFO = 0x01`, `GET_CUR` returns compact snapshot: `[0]` `0x1F24` flags, `[1]` `0x1F38` `hdr_eotf`, `[2]` `cs_cd[3:0] \| avi_q<<4 \| avi_yq<<2`, `[3]` `colorimetry[3:0] \| hdcp/avmute[7:6]`, `[4..5]` LE16 `hactive`, `[6..7]` LE16 `vactive` |
 | `16` | NVS ctrl | `nvs_cmd` | 1 B R/W | `GET_CUR`: `[1:0]` `nvs_state`, `[2]` `flash_ok`, `[3]` `has_saved`, `[7:4]` `last_err`. `SET_CUR`: `1` save, `2` reset (stalls `UVC_ERR_NOT_READY = 0x01` while `nvs_pending_op != 0`, `UVC_ERR_INVALID_REQUEST` if `!nvs_flash_ok`) |
 
@@ -133,7 +133,8 @@ Host tools must account for five stock-firmware and platform hazards:
 
 | Hazard | Behavior / Impact | Mitigation |
 |---|---|---|
-| Report 0 on stock V3 and recovery | Stock V3 routes `wValue != 0x0301` directly to `flash_write(0)` and corrupts flash | Open V3 STALLs `0x0300` and malformed reports. Open V2 normal accepts `wValue_hi == 0x03`, `wLength == 8` for `libhsdaoh` compatibility (`0x0300 \| opcode`), while V2 recovery strictly enforces `0x0301` / 9 B. |
+| Report 0 on stock V3 and recovery | Stock V3 routes `wValue != 0x0301` directly to `flash_write(0)` and corrupts flash | Open V3 STALLs `0x0300` and malformed reports. Open V2 normal accepts `wValue_hi == 0x03`, `wLength == 8` (Report 0 `0x0300` and `0x0300 \| opcode`) for stock/`libhsdaoh` compatibility, while V2 recovery strictly enforces `0x0301` / 9 B. |
+| V2 `0xF4` reply shift, `0xC5`, and unknown opcodes | Stock V2 places `0xF4` at `[1]` (V3 at `[0]`), leaves `cmd_buf[2]` intact on non-whitelisted `0xC5`, and ignores unknown opcodes without STALLing EP0 | Preserved as stock/`libhsdaoh` compatibility invariants on V2 (V3 returns `0x00` for non-whitelisted `0xC5` and STALLs unknown opcodes). |
 | Multi-interface V3 discovery and Report 3 size | Windows and composite hosts expose multiple HID interfaces or 4096-byte Report 3 counts | Prefer `usagePage == 0xFF00` over `0`, and parse Report 3 count from the descriptor (`4095` -> 4096 B wire, `4096` -> 4097 B on Windows). |
 | Stock / `< v0.7.2` recovery (`345f:0001`) lacks EP `0x84` | Stock and `< v0.7.2` recovery omit Interrupt IN EP `0x84` (0 endpoints), causing Linux `usbhid` and macOS to hide it, and oversized descriptor reads leak DMA RAM on stock V2 | `libre213x >= v0.7.2` recovery includes Interrupt IN EP `0x84` (`40 B` SS / `34 B` HS, `bInterval = 8`, left unarmed with zero Input reports). For older recovery firmware, `ms213xtool` falls back to raw USB EP0 (`nusb`) and reads exact `wDescriptorLength` from the config descriptor. |
 | Stock V2 recovery unshifted Report 1 | Stock V2 `345f:0001` overwrites byte 0 with `0x01` without shifting | Avoid `0xF5`/`0xF7` on stock V2 recovery and use `0xE7` + Report 3 instead. Open firmware stages replies cleanly in `hid_tx[9]`. |
@@ -202,10 +203,10 @@ Mutable `body` (`cfg_live`, 24 B at offset `0x16`):
 | `[3]` | 1 B | `mjpeg_q_default` | Policy key `3` |
 | `[4]` | 1 B | `mjpeg_vehc_mode` | Policy key `4` |
 | `[5]` | 1 B | `spdif_out_mode` | Policy key `5` |
-| `[6]` | 1 B | `edid_mode` | Policy key `6` |
+| `[6]` | 1 B | `edid_mode` | Policy key `6` (TX-only `MS2131`/`MS2131S`; `CFG_ERR_UNSUPPORTED` and clamped to `0` on `MS2130`/`MS2130S`) |
 | `[7..10]` | 4 B | `pu_def[4]` | Default `B/C/H/S` |
 | `[11..18]` | 8 B | `serial_override[8]` | 8 ASCII digits or `0xFF` x 8 |
-| `[19]` | 1 B | `aspect_mode` | Policy key `19` (V2 only) |
+| `[19]` | 1 B | `aspect_mode` | Policy key `19` (V2 and V3 when `MS_ASPECT_CAPABLE=1`) |
 | `[20]` | 1 B | `deinterlace` | Policy key `20` |
 | `[21]` | 1 B | `rgb_limit` | Policy key `21` (`0` auto, `1` off, `2` on, V2 and V3) |
 | `[22]` | 1 B | `low_latency` | Policy key `22` (`0` auto, `1` genlock) |
@@ -254,8 +255,8 @@ All non-demo firmware images advertise `MS_CAP2_TX_CTRL = 0x20`. Capture-only ta
 
 Bit definitions inside `tx_ctrl`:
 
-- `blank_opts`: `b0` `TX_BLANK_OPT_MUTE_AUD` (`0x01`), `b1` `TX_BLANK_OPT_GCP_AVMUTE` (`0x02`), `b2` `TX_BLANK_OPT_P21_BTN` (`0x04`, S-series P2.1 button toggle).
-- `mode_flags`: `[1:0]` `out_mode` (`0` auto, `1` force RGB, `2` force DVI, `3` force HDMI RGB), `[2]` `hdr_strip`, `[4:3]` `vsif_mode` (`0` auto, `1` S-series passthrough, `2` strip), `[5]` `auto_avmute`.
+- `blank_opts`: `b0` `TX_BLANK_OPT_MUTE_AUD` (`0x01`), `b1` `TX_BLANK_OPT_GCP_AVMUTE` (`0x02`), `b2` `TX_BLANK_OPT_P21_BTN` (`0x04`, S-series `P2.1` button toggle only; rejected with `CFG_ERR_UNSUPPORTED` (`3`) on V2 where `P2.1` is mic detect/HDCP strap, and NVS clamped to `nvs_tx_max[0] = 3` on V2 vs `7` on V3).
+- `mode_flags`: `[1:0]` `out_mode` (`0` auto, `1` force RGB, `2` force DVI, `3` force HDMI RGB), `[2]` `hdr_strip`, `[4:3]` `vsif_mode` (`0` auto, `1` `TX_VSIF_PASSTHROUGH` on V2 `MS2131` and V3 `MS2131S`, `2` strip), `[5]` `auto_avmute`.
 - `aud_flags`: `b0` `TX_AUD_F_MUTE` (`0x01`), `b1` `TX_AUD_F_LR_SWAP` (`0x02`).
 - `cap_pattern`: stored zero-default encoded in RAM/NVS via self-inverse bijection `tx_cap_pat_xlat()` (`0 <-> 0x04` solid white, all other indices identity) so zero-initialized structs default to HW `0x04` (solid white).
 
@@ -332,14 +333,14 @@ Container checksums stored in the 4-byte trailer:
 
 | Layout | Targets | Flash Map | Trailer | Serial Offset |
 |---|---|---|---|---|
-| **V2 Flat** | MS2130/31 | `0x00000..0x0002F` hdr, `0x00030..+len-1` flat code (`<= 63 KiB`), 4 B trailer | `0x30 + code_len` | `0x00FC40` (8 B) |
-| **V3a Banked** | MS2130S/31S | `0x00000..0x0002F` hdr, `0x00030..0x1802F` 96 KiB (`HOME` + `BANK0` with `0xFFD0..0xFFFF` mirroring `HOME` `0x7FD0..0x7FFF` + `BANK1`), 4 B trailer (98,356 B) | `0x18030..0x18033` | `0x018040` (16 B open FW / 8 B factory) |
-| **V3b + OSD** | MS2130S/31S (`-Dosd`) | V3a + `0xFF` pad (`0x18034..0x19FFF`) + OSD slot 0 (`0x1A000..0x1C719`, 260x77 4 bpp, 10,010 B, unchecksummed) + pad to `0x1C800` (116,736 B) | `0x18030..0x18033` | `0x018040` |
+| **V2 Flat** | MS2130/31 | `0x00000..0x0002F` hdr, `0x00030..+len-1` flat code (`<= 63 KiB`), 4 B trailer | `0x30 + code_len` | `0x00FC40` (8 B binary `0..9`) |
+| **V3a Banked** | MS2130S/31S | `0x00000..0x0002F` hdr, `0x00030..0x1802F` 96 KiB (`HOME` + `BANK0` with `0xFFD0..0xFFFF` mirroring `HOME` `0x7FD0..0x7FFF` + `BANK1`), 4 B trailer (98,356 B) | `0x18030..0x18033` | `0x018040` (16 B ASCII `'0'..'9'`, 8 B fallback) |
+| **V3b + OSD** | MS2130S/31S (`-Dosd`) | V3a + `0xFF` pad (`0x18034..0x19FFF`) + OSD slot 0 (`0x1A000..0x1C719`, 260x77 4 bpp, 10,010 B, unchecksummed) + pad to `0x1C800` (116,736 B) | `0x18030..0x18033` | `0x018040` (16 B ASCII `'0'..'9'`, 8 B fallback) |
 
 USB `iSerial` (`str3`) resolves in strict priority order:
 
 1. **`MSCF` `serial_override`**: 8 ASCII digits from the config block.
-2. **Explicit flash serial**: `0x00FC40` (8 B on V2) or `0x018040` (16 ASCII digits on V3).
+2. **Explicit flash serial**: `0x00FC40` (8 B binary `0..9` on V2, formatted to ASCII) or `0x018040` (16 ASCII digits `'0'..'9'` on V3; host image parsers also accept an 8-byte fallback `[0..8]` when `[8..16]` are all `0xFF`).
 3. **JEDEC `0x4B` 128-bit SPI UID fallback**: Sends `8x 0xFF` mode-bit reset, then `0x4B 00 00 00 FF` + 16 B to produce 32 uppercase hex chars (or 16 uppercase hex chars for 64-bit UIDs). Rejects all-`0x00` and all-`0xFF`. Enabled on all 4 chips via `MS_ENABLE_SPI_UID=1`, with `MS_UAC_6CH` incrementing the last hex nibble `+1`/`+2` mod 16.
 4. **Fixed fallback**: `"20210623"` (`"32601202"` on HS).
 
@@ -349,12 +350,17 @@ Flash updates protect board serials, NVS sectors, and OSD slots by bounding eras
 
 #### Sector-Only Erase and `0xFE` Trap
 
-`ms213xtool flash write` erases only needed 4 KiB sectors via `0xFB`. Open firmware also traps `0xFE` and `0xFF` into `spi_erase_fw_region()`, which saves the serial, erases only the firmware region, and restores the serial:
+`ms213xtool flash write` and WebHID `flashFirmware()` erase only needed 4 KiB sectors via `0xFB` and preserve per-unit serial regions across erases:
+
+- **V2 (`0x00FC40..0x00FFFF`)**: When a V2 image reaches sector `0xF000` (`<= 0x00FC40`), any non-`0xFF` bytes in `0x00FC40..0x00FFFF` are captured before erasing and restored + verified.
+- **V3 (`0x018040..0x018FFF`)**: Across both V3a (`98,356 B`) and V3b (`116,736 B`, whose `0xFF` padding spans `0x018034..0x019FFF`), when the image ends `<= 0x018040` or `image[0x018040..min(size, 0x019000)]` is all `0xFF`, host flashers capture `0x018040..0x018FFF` before erasing sector `0x18`, flash `0..size`, **verify SHA-256 of `0..size` first** (while V3b `0x018040..0x018FFF` still matches the `.bin` payload's `0xFF` padding), and **only after SHA-256 passes** write the preserved non-`0xFF` bytes back to `0x018040..0x018FFF` and readback-verify them byte-for-byte. If an image already supplies non-`0xFF` bytes in `0x018040..0x019000` (such as a full SPI flash backup), preservation is skipped and the image is written verbatim.
+
+Open firmware also traps `0xFE` and `0xFF` into `spi_erase_fw_region()`, which saves the serial, erases only the firmware region, and restores the serial:
 
 | Family | `spi_erase_fw_region()` Range | Sectors | Preserved Regions |
 |---|---|---|---|
-| V2 (`ms2130`, `ms2131`) | `0x0000..0xFFFF` | 16 | Serial (`0x00FC40`), V2 NVS (`0x10000..0x11FFF`) |
-| V3 (`ms2130s`, `ms2131s`) | `0x00000..0x18FFF` | 25 | Serial (`0x018040`), V3 NVS (`0x1D000..0x1EFFF`), OSD slots (`>= 0x019000`) |
+| V2 (`ms2130`, `ms2131`) | `0x0000..0xFFFF` | 16 | Serial (`0x00FC40`, 8 B binary `0..9`), V2 NVS (`0x10000..0x11FFF`) |
+| V3 (`ms2130s`, `ms2131s`) | `0x00000..0x18FFF` | 25 | Serial (`0x018040`, 16 B ASCII `'0'..'9'`), V3 NVS (`0x1D000..0x1EFFF`), OSD slots (`>= 0x019000`) |
 
 #### Software Recovery (`345f:0001`) and Reboot
 
@@ -364,7 +370,9 @@ Sending `0xFC 0x01` soft-reenumerates the device into recovery mode (`345f:0001`
 ms213xtool flash write --in-recovery --no-backup-check --reboot <img.bin>
 ```
 
-`ms213xtool flash write --reboot` issues `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (V3 S-series, ~1.0-1.2 s Mask ROM reload, no replug). Otherwise (including V2 non-S boards) it runs soft `exit_hid_only()` and prompts for a USB replug. `ms213xtool flash dump` always uses soft `exit_hid_only()`.
+`ms213xtool flash write --reboot` issues `0xFC 0x5A 0xA5 0x3C` only after 100% SHA-256 readback passes when `MS_CAP2_COLD_RESET` is advertised (both V2 and V3, ~1.0-1.3 s Mask ROM reload, no replug). Otherwise it runs soft `exit_hid_only()` and prompts for a USB replug. `ms213xtool flash dump` always uses soft `exit_hid_only()`.
+
+> Note (WebHID `exit_hid_only` browser limitation): On stock firmware, `exit_hid_only()` in `host/src/chip/flash_ops.rs` restores volatile USB descriptors in RAM and sends the final `REG_PIN_MUX` restore and `0xB6 DD FF 5A` soft re-enumeration over raw USB control transfers (`bmRequestType = 0x20`, `Recipient::Device`, `wIndex = orig_iface`). Browser WebHID blocks raw USB `bmRequestType = 0x20` class/control writes, so WebHID `rebootAfterFlash()` supports atomic Mask ROM cold reset (`0xFC 0x5A 0xA5 0x3C`) on open firmware or soft exit (`0xFC 0x00` + `0xB6 DD FF 5A`) with a manual USB replug, without stock RAM descriptor restoration.
 
 #### Hard-Brick Rescue
 
@@ -386,9 +394,12 @@ Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`), this sequence is accep
 4. **Prepare SPI flash**: Run `spi_init()`, set `P2_2 = 1`, and wait `delay_units(5)` before Mask ROM `0x03` read.
 5. **Execute zero-gap Bank 0 handoff**: Run from high `HOME` (`COLD_RST` after `XINIT`, `>= 0x4000` and `< 0x7FD0`, outside the low Mask ROM window). Select Bank 0 (`crt_bank0_select()`, `SFR 0xFF = 0`) and set `CPU_CLK_SFR = 0x00` (24 MHz), followed by 4x `NOP()`. Execute `SFR_FA = 0x00` (Mask ROM remap) -> `SFR_FE = 0x01` (0 NOPs between `SFR_FA` and `SFR_FE`) -> infinite `NOP()` loop. Executing `SFR_FA = 0x00` inside low `CSEG` risks remapping Mask ROM under the running PC before `SFR_FE = 0x01` fetches.
 
-#### Non-S V2 Post-Flash Reboot
+#### Non-S V2 Atomic Mask ROM Cold Reset (`0xFC 0x5A 0xA5 0x3C`)
 
-V2 (`MS2130`/`MS2131`) does not advertise `MS_CAP2_COLD_RESET`: silicon testing showed that `0xFF11 = 0` followed by `0xFFFF = 1` after `0xFC 0x01` recovery re-enumerates into V2 Mask ROM (`534d:2130`) rather than reloading SPI flash into CODE SRAM. V2 firmware therefore ignores `0xFC 0x5A 0xA5 0x3C`, and host flashers cleanly run soft `exit_hid_only()` (`0xFC 0x00` + `0xB6 DD FF 5A`) and prompt for a USB replug to boot the new SPI image.
+Advertised via `GET_INFO2` (`MS_CAP2_COLD_RESET = 0x01`) and accepted only in V2 recovery mode (`recovery_mode != 0`):
+
+1. **Mask interrupts, disconnect USB, and quiesce peripherals**: Wait for EP0 idle, disable `EA = 0` and `IE = 0x00`, disconnect DWC3, wait 400 ms (`spin2(200)` twice, no `0xF21E` write), stop Timer 0/1, apply `cold_quiesce_seq`, run `spi_init()`, set `P2_2 = 1`, wait `delay_units(5)`, and clear `REG_USB_RST_CTL` (`0xF00B[1:0] = 0`).
+2. **Execute high-CODE handoff above V2 Mask ROM**: Unlike V3 (small low-`HOME` Mask ROM), V2 Mask ROM is a full UVC/UAC/HID firmware extending past `0xE5B7`. Clearing `0xFF11 = 0` below `0xFB00` (such as an unpinned `ms2130` stub at `0xDA77`) remaps Mask ROM over the running PC before `0xFFFF = 1` fetches, trapping the MCU in `534d:2130` without running the SPI loader. V2 builds pin the 25-byte `_crt_cold_reset_handoff` (`0xFF13 = 0` -> `0xFF12 = 0` -> `0xFF11 = 0` -> `0xFFFF = 1`) in `.area COLD_RST` at `0xFBE6..0xFBFE` (`-Wl-bCOLD_RST=0xFBE6`, `< 0xFC00`). Static and emulator checks enforce `COLD_RST == 0xFBE6`, `COLD_RST end <= 0xFC00`, and `XINIT end <= 0xFBE6` (zero overlap).
 
 ## Source Files
 

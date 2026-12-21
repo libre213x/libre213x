@@ -13,7 +13,7 @@ use ms213xtool::proto::cfg::{V3_BANK0_MIRROR_DST, V3_MIRROR_LEN, find_mscf_magic
 use crate::EmuError;
 use crate::fixtures::{
     HdmiModeSpec, build_dirty_hdmi20_edid_256, build_dvi_edid_128, build_eddc_blockmap_384, gd,
-    hdmi_mode, hid_get, hid_set, load_edid_ref, make_flash_with_serial, make_vs_probe_q, r16,
+    hdmi_mode, hid_get, hid_set, load_edid_ref_for, make_flash_with_serial, make_vs_probe_q, r16,
     set_if_req, uac_get, uac_set, uvc_set,
 };
 use crate::periph::{BusOp, HostStep, WaitCond};
@@ -747,16 +747,16 @@ fn stress_s_usb_hotplug(
     let exp_ss_cfg: usize = if v3 {
         1721 + if has_xu { 27 } else { 0 } + if has_uac_out { 90 } else { 0 }
     } else if has_xu {
-        777
+        853
     } else {
-        750
+        826
     };
     let exp_hs_cfg: usize = if v3 {
-        1345 + if has_xu { 27 } else { 0 } + if has_uac_out { 84 } else { 0 }
+        1375 + if has_xu { 27 } else { 0 } + if has_uac_out { 84 } else { 0 }
     } else if has_xu {
-        709
+        785
     } else {
-        682
+        758
     };
 
     let mut script = Vec::new();
@@ -984,7 +984,8 @@ fn stress_s_loop_edid(
     }
 
     let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 55_000_000, false)?;
-    let fb_ref = load_edid_ref(fw_dir)?;
+    let fb_ref = load_edid_ref_for(fw_dir, v3)?;
+    let exp_d09d_unmuted: u8 = u8::from(v3 && syms.contains_key("_alt_aud_out"));
 
     let ic_base = res.snapshot("le_base")?.ic;
     let ic_last = res.snapshot(&format!("unplug_{}", sinks.len() - 1))?.ic;
@@ -1004,7 +1005,7 @@ fn stress_s_loop_edid(
     let xb = &res.snapshot("le_base")?.x;
     if xb[alt_aud_addr] != aud_alt
         || xb[aud_sblk_ctl] != 0x05
-        || xb[0xD09D] != 0
+        || xb[0xD09D] != exp_d09d_unmuted
         || (xb[0xF0B0] & 0x04) != 0
     {
         return Err(EmuError::Assertion(format!(
@@ -1042,7 +1043,7 @@ fn stress_s_loop_edid(
             || xp[slive_addr] != 1
             || xp[alt_aud_addr] != aud_alt
             || xp[aud_sblk_ctl] != 0x05
-            || xp[0xD09D] != 0
+            || xp[0xD09D] != exp_d09d_unmuted
             || (xp[0xF0B0] & 0x04) != 0
         {
             return Err(EmuError::Assertion(format!(
@@ -1058,12 +1059,7 @@ fn stress_s_loop_edid(
         }
         if kind == "dvi_m" {
             let xm = &res.snapshot(&format!("plug_muted_{i}"))?.x;
-            let exp_d09d: u8 = if v3 && syms.contains_key("_alt_aud_out") {
-                0
-            } else {
-                1
-            };
-            if xm[0xD09D] != exp_d09d || (xm[0xF0B0] & 0x04) != 0x04 {
+            if xm[0xD09D] != 1 || (xm[0xF0B0] & 0x04) != 0x04 {
                 return Err(EmuError::Assertion(format!(
                     "{target} S-LOOP-EDID {i} DVI mute state mismatch"
                 )));
@@ -1074,7 +1070,7 @@ fn stress_s_loop_edid(
             || xu[slive_addr] != 1
             || xu[alt_aud_addr] != aud_alt
             || xu[aud_sblk_ctl] != 0x05
-            || xu[0xD09D] != 0
+            || xu[0xD09D] != exp_d09d_unmuted
             || (xu[0xF0B0] & 0x04) != 0
         {
             return Err(EmuError::Assertion(format!(
@@ -1336,7 +1332,8 @@ fn stress_s_hid_concurrency(
         return Err(EmuError::Assertion(format!("{target} final UAC mute != 0")));
     }
     let xend = &res.snapshot("hc_end")?.x;
-    if xend[0xD09D] != 0
+    let exp_d09d_hc = u8::from(v3 && syms.contains_key("_alt_aud_out"));
+    if xend[0xD09D] != exp_d09d_hc
         || (xend[0xF0B0] & 0x04) != 0
         || xend[vrun_addr] != 1
         || xend[slive_addr] != 1

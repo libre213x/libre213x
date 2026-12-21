@@ -9,8 +9,8 @@ use clap::Args;
 
 use crate::EmuError;
 use crate::cpu::C51;
-use crate::fixtures::{gd, hid_get, hid_set};
-use crate::periph::{ChipModel, ChipModelConfig, CodecI2cConfig, HostStep};
+use crate::fixtures::{gd, hdmi_mode, hid_get, hid_set, make_flash_with_serial, set_if_req};
+use crate::periph::{ChipModel, ChipModelConfig, CodecI2cConfig, HostStep, WaitCond};
 use crate::runner::{ProfileOptions, run_profile};
 
 #[derive(Debug, Clone, Args)]
@@ -1238,11 +1238,265 @@ bounded_boot(ack={boot_ic},nack={ic_nack},scl_low={ic_scl}), recovery(0_i2c,0_mi
     let (ic_nack, ic_scl) = test_nack_and_stuck_bus_bounded(&code, &flash_bytes)?;
     let retry_writes = test_delayed_por_retry(&code, &flash_bytes, &syms)?;
     test_recovery_isolation(&code, &flash_bytes, &args.map)?;
+    test_v3_non_pcm_and_uac_regs(&code, &flash_bytes, &syms)?;
+    test_v3_delayed_init_live_non_pcm(&code, &flash_bytes, &syms)?;
 
     println!(
         "PASS fw-codec-ms2131s: i2c_writes={n_writes} (R15+29+ana_ramp->0xEE/dac=0xFE), retry_writes={retry_writes}, \
 0xD2A1=0x20, 0xD28E=0x21, 0xD090=0x02, 0xD096=0x21, PIN_MUX[4]=1, P0.6_debounce(glitch+20->r11/R25=0xFC+unplug->r6/R25=0xC0)=OK, \
-bounded_boot(ack={boot_ic},nack={ic_nack},scl_low={ic_scl}), recovery(0_i2c,0_d28x)=OK"
+bounded_boot(ack={boot_ic},nack={ic_nack},scl_low={ic_scl}), recovery(0_i2c,0_d28x)=OK, \
+non_pcm_hp_dirty=OK, delayed_init_non_pcm=OK, uac_out_mute_0xD09D=OK, f00a_192k_clear=OK"
     );
+    Ok(())
+}
+
+fn test_v3_non_pcm_and_uac_regs(
+    code: &[u8],
+    _flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+) -> Result<(), EmuError> {
+    let sig_addr = (sym_addr(syms, "_signal_present")? & 0xFFFF) as usize;
+    let rx_st_addr = (sym_addr(syms, "_rx_state")? & 0xFFFF) as usize;
+    let inited_addr = (sym_addr(syms, "_codec_inited")? & 0xFFFF) as usize;
+    let non_pcm_addr = (sym_addr(syms, "_aud_non_pcm")? & 0xFFFF) as usize;
+    let mix_dirty_addr = (sym_addr(syms, "_mixer_dirty")? & 0xFFFF) as usize;
+    let flash = make_flash_with_serial(true);
+
+    let mut opts = ProfileOptions::v3(4);
+    opts.cfg.codec_i2c = Some(CodecI2cConfig {
+        respond: true,
+        stuck_scl_low: false,
+    });
+    opts.cfg.p0_val = Some(0xCB);
+    opts.cfg.p2_pin_mask = 0xFF;
+    opts.max_insns = Some(28_000_000);
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond(
+            "wait_lock",
+            WaitCond::new(move |c, _| {
+                c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[inited_addr] == 1
+            }),
+            3_500_000,
+        ),
+        // UAC IN Alt 1 (96k) with UAC OUT Alt 0 -> 0xD09D == 1, 0xF0B0[2] == 0.
+        HostStep::control_in("uac_in_alt1", set_if_req(3, 1)),
+        HostStep::wait(40_000),
+        HostStep::snapshot("in1_out0"),
+        // Simulate prior 192k 0xF00A[1] set, then switch to 48k Alt 2 -> must clear 0xF00A[1].
+        HostStep::poke_xram(0xF00A, 0x0A),
+        HostStep::control_in("uac_in_alt2", set_if_req(3, 2)),
+        HostStep::wait(40_000),
+        HostStep::snapshot("after_48k"),
+        // UAC OUT Alt 1 -> 0xD09D == 0 while UAC IN Alt 0 sets 0xF0B0[2] == 1 independently.
+        HostStep::control_in("uac_out_alt1", set_if_req(4, 1)),
+        HostStep::wait(40_000),
+        HostStep::snapshot("in2_out1"),
+        HostStep::control_in("uac_in_alt0", set_if_req(3, 0)),
+        HostStep::wait(40_000),
+        HostStep::snapshot("in0_out1"),
+        HostStep::control_in("uac_out_alt0", set_if_req(4, 0)),
+        HostStep::wait(40_000),
+        HostStep::snapshot("in0_out0"),
+        // Drive HDMI audio non-PCM (RX_PKT_AUD_STS = 0xE364 bit 3) -> codec HP muted (0x80).
+        HostStep::poke_xram_slice(0xE364, vec![0x88, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_wait_cond(
+            "wait_non_pcm_mute",
+            WaitCond::new(move |c, _| c.x[non_pcm_addr] == 1 && c.x[mix_dirty_addr] == 0),
+            1_500_000,
+        ),
+        HostStep::wait(40_000),
+        // Drop HDMI lock -> rx_drop_lock sets aud_non_pcm = 0 and MIXER_DIRTY_HP -> HP unmuted (0xEE).
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond(
+            "wait_drop_unmute",
+            WaitCond::new(move |c, _| {
+                c.x[sig_addr] == 0 && c.x[non_pcm_addr] == 0 && c.x[mix_dirty_addr] == 0
+            }),
+            2_500_000,
+        ),
+        HostStep::wait(40_000),
+    ];
+
+    let res = run_profile(code, &flash, script, opts)?;
+
+    let s_in1_out0 = &res.snapshot("in1_out0")?.x;
+    let s_48k = &res.snapshot("after_48k")?.x;
+    let s_in2_out1 = &res.snapshot("in2_out1")?.x;
+    let s_in0_out1 = &res.snapshot("in0_out1")?.x;
+    let s_in0_out0 = &res.snapshot("in0_out0")?.x;
+    ensure(
+        s_in1_out0[0xD09D] == 1 && (s_in1_out0[0xF0B0] & 0x04) == 0,
+        format!(
+            "alt_aud_out==0 mute mismatch: D09D={} F0B0=0x{:02X}",
+            s_in1_out0[0xD09D], s_in1_out0[0xF0B0]
+        ),
+    )?;
+    ensure(
+        (s_48k[0xF00A] & 0x02) == 0,
+        format!("48k did not clear 0xF00A[1]: F00A=0x{:02X}", s_48k[0xF00A]),
+    )?;
+    ensure(
+        s_in2_out1[0xD09D] == 0 && (s_in2_out1[0xF0B0] & 0x04) == 0,
+        format!(
+            "uac_out=1 uac_in=2 mismatch: D09D={} F0B0=0x{:02X}",
+            s_in2_out1[0xD09D], s_in2_out1[0xF0B0]
+        ),
+    )?;
+    ensure(
+        s_in0_out1[0xD09D] == 0 && (s_in0_out1[0xF0B0] & 0x04) == 0x04,
+        format!(
+            "uac_out=1 uac_in=0 mismatch: D09D={} F0B0=0x{:02X}",
+            s_in0_out1[0xD09D], s_in0_out1[0xF0B0]
+        ),
+    )?;
+    ensure(
+        s_in0_out0[0xD09D] == 1,
+        format!(
+            "uac_out=0 restore mute mismatch: D09D={}",
+            s_in0_out0[0xD09D]
+        ),
+    )?;
+
+    let slave = res
+        .model
+        .codec_slave
+        .as_ref()
+        .ok_or_else(|| EmuError::Assertion("missing codec_slave".into()))?;
+    let r2_seq: Vec<u8> = slave
+        .writes
+        .iter()
+        .filter(|&&(reg, _)| reg == 0x04)
+        .map(|&(_, val)| val)
+        .collect();
+    let idx_boot = r2_seq.iter().position(|&v| v == 0xEE);
+    let idx_mute =
+        idx_boot.and_then(|i| r2_seq[i..].iter().position(|&v| v == 0x80).map(|j| i + j));
+    let idx_unmute =
+        idx_mute.and_then(|i| r2_seq[i..].iter().position(|&v| v == 0xEE).map(|j| i + j));
+    ensure(
+        idx_unmute.is_some() && slave.regs.get(&2) == Some(&0x0EE),
+        format!(
+            "rx_drop_lock did not clear non-PCM HP mute via MIXER_DIRTY_HP: R2 seq={r2_seq:02X?}, final R2={:?}",
+            slave.regs.get(&2)
+        ),
+    )?;
+    Ok(())
+}
+
+fn test_v3_delayed_init_live_non_pcm(
+    code: &[u8],
+    _flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+) -> Result<(), EmuError> {
+    let poll_sym_pc = (sym_addr(syms, "_audio_codec_poll")? & 0xFFFF) as u16;
+    let sig_addr = (sym_addr(syms, "_signal_present")? & 0xFFFF) as usize;
+    let rx_st_addr = (sym_addr(syms, "_rx_state")? & 0xFFFF) as usize;
+    let inited_addr = (sym_addr(syms, "_codec_inited")? & 0xFFFF) as usize;
+    let non_pcm_addr = (sym_addr(syms, "_aud_non_pcm")? & 0xFFFF) as usize;
+    let mix_dirty_addr = (sym_addr(syms, "_mixer_dirty")? & 0xFFFF) as usize;
+    let flash = make_flash_with_serial(true);
+
+    let non_pcm_mode = hdmi_mode("1080p60_rgb")
+        .ok_or_else(|| EmuError::Assertion("missing 1080p60_rgb".into()))?
+        .with_overrides(false, &[(0xE364, 0x0000_0088)]);
+
+    let mut cfg = ChipModelConfig::v3(4);
+    cfg.codec_i2c = Some(CodecI2cConfig {
+        respond: false,
+        stuck_scl_low: false,
+    });
+    cfg.p0_val = Some(0xCB);
+    cfg.p2_pin_mask = 0xFF;
+
+    let script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::hdmi_raw_mode("1080p60_nonpcm", non_pcm_mode),
+        HostStep::hdmi_wait_cond(
+            "wait_non_pcm",
+            WaitCond::new(move |c, _| {
+                c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[non_pcm_addr] == 1
+            }),
+            3_500_000,
+        ),
+    ];
+
+    let mut cpu = C51::new(code);
+    cpu.x[0..0x8000].fill(0xA5);
+    let mut model = ChipModel::new(&mut cpu, cfg, flash.clone(), script);
+    let mirror_len = flash.len().min(0x30);
+    cpu.x[0x1FD0..0x1FD0 + mirror_len].copy_from_slice(&flash[..mirror_len]);
+    cpu.x[0x3F02] = 0x5A;
+    cpu.x[0xF01F] = 0x10;
+    cpu.x[0xD2A1] = 0x24;
+    cpu.x[0xD095] = 0xF2;
+
+    let mut reached_non_pcm = false;
+    for _ in 0..8_000_000u64 {
+        cpu.step(&mut model)?;
+        if (cpu.sfr[0xA8] & 0x80) != 0 && cpu.insvc.is_empty() {
+            model.ea_seen = true;
+        }
+        model.tick(&mut cpu);
+        if cpu.x[sig_addr] == 1 && cpu.x[rx_st_addr] == 4 && cpu.x[non_pcm_addr] == 1 {
+            reached_non_pcm = true;
+            break;
+        }
+    }
+    ensure(
+        reached_non_pcm
+            && cpu.x[inited_addr] == 0
+            && model
+                .codec_slave
+                .as_ref()
+                .is_some_and(|s| s.writes.is_empty()),
+        format!(
+            "pre-POR live non-PCM state mismatch: reached={reached_non_pcm} inited={}",
+            cpu.x[inited_addr]
+        ),
+    )?;
+
+    if let Some(slave) = model.codec_slave.as_mut() {
+        slave.respond = true;
+    }
+    for _ in 0..55 {
+        run_poll_tick(&mut cpu, &mut model, true, Some(poll_sym_pc), 4_000_000)?;
+        if cpu.x[inited_addr] == 1 && cpu.x[mix_dirty_addr] == 0 {
+            break;
+        }
+    }
+    // Give main loop a couple more iterations to flush audio_mixer_sync() after codec_inited=1.
+    for _ in 0..4 {
+        run_poll_tick(&mut cpu, &mut model, true, None, 20_000)?;
+    }
+
+    let slave = model
+        .codec_slave
+        .as_ref()
+        .ok_or_else(|| EmuError::Assertion("missing codec_slave".into()))?;
+    ensure(
+        cpu.x[inited_addr] == 1
+            && slave.regs.get(&2) == Some(&0x080)
+            && slave.regs.get(&3) == Some(&0x180)
+            && slave.regs.get(&40) == Some(&0x080)
+            && slave.regs.get(&41) == Some(&0x180)
+            && slave.regs.get(&5) == Some(&0x008),
+        format!(
+            "delayed codec init with live aud_non_pcm did not preserve HP mute: inited={} dirty={} R2={:?} R3={:?} R40={:?} R41={:?} R5={:?}",
+            cpu.x[inited_addr],
+            cpu.x[mix_dirty_addr],
+            slave.regs.get(&2),
+            slave.regs.get(&3),
+            slave.regs.get(&40),
+            slave.regs.get(&41),
+            slave.regs.get(&5),
+        ),
+    )?;
     Ok(())
 }

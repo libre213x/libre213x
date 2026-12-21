@@ -425,7 +425,7 @@ fn check_offline_patch_and_fallback(
             "CAP_S_SERIES mismatch on {target}"
         )));
     }
-    if ((cap_flags & 0x80) != 0) == v3 {
+    if (cap_flags & 0x80) == 0 {
         return Err(EmuError::Assertion(format!(
             "CAP_ASPECT_MODE mismatch on {target}: cap_flags=0x{cap_flags:02X}"
         )));
@@ -440,10 +440,10 @@ fn check_offline_patch_and_fallback(
     new_body[3] = 2; // mjpeg_q_default = 2 (fixed row 1)
     new_body[4] = 1; // mjpeg_vehc_mode = 1 (stock midpoint)
     new_body[5] = u8::from(has_spdif);
-    new_body[6] = 1; // edid_mode = 1 (force fallback EDID)
+    new_body[6] = u8::from(has_tx); // edid_mode = 1 on TX targets, 0 on TX-less
     new_body[7..11].copy_from_slice(&[60, 40, 55, 45]);
     new_body[11..19].copy_from_slice(b"20260105");
-    new_body[19] = u8::from(!v3); // aspect_mode = 1 on V2, 0 on V3
+    new_body[19] = 1; // aspect_mode = 1 on both V2 and V3
     new_body[20] = 1; // deinterlace = 1 (bypass)
     new_body[21] = 1; // rgb_limit = 1 (off)
     new_body[22] = 1; // low_latency = 1 (genlock)
@@ -724,7 +724,7 @@ fn check_offline_patch_and_fallback(
         0xFF,
         6_000_000,
     )?;
-    let exp_hs_serial = if v3 { "20260105" } else { "50106202" };
+    let exp_hs_serial = "20260105";
     if res_hs.first_bytes("str3")? != utf16_desc(exp_hs_serial).as_slice() {
         return Err(EmuError::Assertion(format!(
             "HS serial_override mismatch (want {exp_hs_serial})"
@@ -823,7 +823,7 @@ fn check_hid_0xa0_and_recovery(
     let fw_patch = code[mscf_off + 10];
     let has_uac_out = syms.contains_key("_alt_aud_out");
     let has_mixer = v3 && (cap_flags & 0x04) != 0;
-    let exp_cap2: u8 = if v3 { 0x39 } else { 0x20 }
+    let exp_cap2: u8 = if v3 { 0x39 } else { 0x21 }
         | if has_mixer { 0x02 } else { 0 }
         | if has_uac_out { 0x04 } else { 0 };
     let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
@@ -1214,6 +1214,19 @@ fn check_hid_0xa0_and_recovery(
         ));
         script.push(HostStep::snapshot("edid_forced_fb"));
         script.push(HostStep::sink_hpd(false, None));
+    } else {
+        script.extend(hid_cfg_steps(
+            "edid_unsup_1",
+            [0xA0, 0x03, 6, 1, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        script.extend(hid_cfg_steps(
+            "edid_unsup_0",
+            [0xA0, 0x03, 6, 0, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
     }
 
     script.extend(hid_cfg_steps(
@@ -1481,6 +1494,12 @@ fn check_hid_0xa0_and_recovery(
                 "TX runtime edid_mode toggle verification failed".into(),
             ));
         }
+    } else if hid_cfg_reply(&res, "edid_unsup_1", numbered)? != [0xA0, 0x83, 6, 0, 0, 0, 0, 3]
+        || hid_cfg_reply(&res, "edid_unsup_0", numbered)? != [0xA0, 0x83, 6, 0, 0, 0, 0, 0]
+    {
+        return Err(EmuError::Assertion(
+            "TX-less edid_mode must return CFG_ERR_UNSUPPORTED (3)".into(),
+        ));
     }
 
     if hid_cfg_reply(&res, "reset", numbered)? != [0xA0, 0x84, 0, 0, 0, 0, 0, 0]
@@ -1912,10 +1931,12 @@ fn check_s_rgb24_bypass_regressions(
         )));
     }
 
-    let xm2b = &res.snapshot("m2b_after")?.x;
-    if xm2b[vrun_addr] != 1
-        || xm2b[0x1F00] != 0x01
-        || marks.get("m2b_after") != marks.get("m2b_before")
+    let xm2b_pre = res.snapshot("m2b_before")?;
+    let xm2b_post = res.snapshot("m2b_after")?;
+    if xm2b_post.x[vrun_addr] != 1
+        || xm2b_post.x[0x1F00] != 0x01
+        || xm2b_post.cap_disables != xm2b_pre.cap_disables
+        || xm2b_post.cap_enables != xm2b_pre.cap_enables
     {
         return Err(EmuError::Assertion(format!(
             "{target} M2(b) spurious restart on YCbCr RGB24"
@@ -2330,7 +2351,7 @@ fn check_uvc_xu(
     ];
     let mut exp_def = [0u8; 8];
     for (i, &k) in UVC_XU_KEY_OFS.iter().enumerate() {
-        exp_def[i] = if (k == 5 && !has_spdif) || (k == 19 && !has_aspect) {
+        exp_def[i] = if (k == 5 && !has_spdif) || (k == 6 && !has_tx) || (k == 19 && !has_aspect) {
             0
         } else {
             compiled_body[k]
@@ -2366,8 +2387,8 @@ fn check_uvc_xu(
     let hs_trim = if uac_6ch { 129 } else { 0 };
     let ss_out = if has_uac_out { 90 } else { 0 };
     let hs_out = if has_uac_out { 84 } else { 0 };
-    let exp_ss_len: usize = if v3 { 1748 - ss_trim + ss_out } else { 777 };
-    let exp_hs_len: usize = if v3 { 1372 - hs_trim + hs_out } else { 709 };
+    let exp_ss_len: usize = if v3 { 1748 - ss_trim + ss_out } else { 853 };
+    let exp_hs_len: usize = if v3 { 1402 - hs_trim + hs_out } else { 785 };
     let exp_ss_hid: usize = exp_ss_len - 22;
     let exp_hs_hid: usize = exp_hs_len - 16;
     audit_xu_cfg_descriptor(
@@ -2660,7 +2681,7 @@ fn check_uvc_xu(
         (3, 1),
         (4, 3),
         (5, 0),
-        (6, 1),
+        (6, u8::from(has_tx)),
         (7, 0),
         (8, 1),
     ] {
@@ -2771,7 +2792,16 @@ fn check_uvc_xu(
         }
     }
 
-    let patched_def: [u8; 8] = [1, 3, 1, 2, u8::from(has_spdif), 1, u8::from(has_aspect), 1];
+    let patched_def: [u8; 8] = [
+        1,
+        3,
+        1,
+        2,
+        u8::from(has_spdif),
+        u8::from(has_tx),
+        u8::from(has_aspect),
+        1,
+    ];
     let mut script_pdef = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -4035,6 +4065,56 @@ fn check_v2_wave3b_ultrawide_and_pr(
     Ok(())
 }
 
+fn check_v2_aspect_default_2(
+    bin_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let code_len = usize::from(r16_be(bin_bytes, 2));
+    let mut patched = bin_bytes[HEADER_LEN..HEADER_LEN + code_len].to_vec();
+    let mscf_off = find_mscf(&patched, false)?;
+    patched[mscf_off + 22 + 19] = 2; // MS_ASPECT_MODE_DEFAULT = 2 (native)
+    let crc = crc16_ccitt_false(&patched[mscf_off..mscf_off + 46]);
+    patched[mscf_off + 46..mscf_off + 48].copy_from_slice(&crc.to_le_bytes());
+
+    let flash_bytes = make_flash_with_serial(false);
+    let hid_if = normal_hid_if(syms);
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::wait(40_000),
+        HostStep::control_in("pu_asp_def", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("pu_asp_cur", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+        HostStep::control_in("xu_asp_def", uvc_get(0x87, 7, UVC_XU_ENTITY, 0, 1, 0)),
+    ];
+    script.extend(hid_cfg_steps(
+        "live_19",
+        [0xA0, 0x01, 19, 0, 0, 0, 0, 0],
+        false,
+        hid_if,
+    ));
+    script.extend(hid_cfg_steps(
+        "def_19",
+        [0xA0, 0x02, 19, 0, 0, 0, 0, 0],
+        false,
+        hid_if,
+    ));
+
+    let res = run_emu(&patched, &flash_bytes, script, false, 4, 0xFF, 10_000_000)?;
+    if res.first_bytes("pu_asp_def")? != [2, 0]
+        || res.first_bytes("pu_asp_cur")? != [2, 0]
+        || res.first_bytes("xu_asp_def")? != [2]
+        || hid_cfg_reply(&res, "live_19", false)?[3] != 2
+        || hid_cfg_reply(&res, "def_19", false)?[3] != 2
+    {
+        return Err(EmuError::Assertion(format!(
+            "{target}: V2 MS_ASPECT_MODE_DEFAULT=2 mismatch"
+        )));
+    }
+    Ok(())
+}
+
 fn patch_code_nosig_raw(
     code: &[u8],
     v3: bool,
@@ -5161,24 +5241,12 @@ fn check_uvc_pu_backlight_aspect(
         .find(|(_, d)| d.len() == 11 && d[1] == 0x24 && d[2] == 0x05 && d[3] == 0x02)
         .map(|(_, d)| d.as_slice())
         .ok_or_else(|| EmuError::Assertion(format!("{target}: missing PU descriptor")))?;
-    let exp_bm1 = u8::from(!v3);
+    let exp_bm1 = 1u8;
     if pu[8] != 0x1F || pu[9] != exp_bm1 {
         return Err(EmuError::Assertion(format!(
             "{target}: PU bmControls=[0x{:02X}, 0x{:02X}], want [0x1F, 0x{:02X}]",
             pu[8], pu[9], exp_bm1
         )));
-    }
-
-    if v3 {
-        if !res.first("pu_cur0")?.outcome.is_stall()
-            || res.first_bytes("vc_err_get")? != [0x06]
-            || !res.first("pu_set1")?.outcome.is_stall()
-        {
-            return Err(EmuError::Assertion(format!(
-                "{target}: V3 PU CS=0x01 must STALL with INVALID_CONTROL (0x06)"
-            )));
-        }
-        return Ok(());
     }
 
     if res.first_bytes("pu_info")? != [0x03]
@@ -5218,7 +5286,7 @@ fn check_uvc_pu_backlight_aspect(
             HostStep::control_in("pu_cur_after", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
             HostStep::control_in("pu_def_after", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
         ],
-        false,
+        v3,
         4,
         0xFF,
         6_000_000,
@@ -5400,6 +5468,7 @@ struct NvsCtx<'a> {
     has_tx: bool,
     has_spdif: bool,
     has_aspect: bool,
+    has_ext_codec: bool,
     has_mixer: bool,
     has_uac_out: bool,
     hid_if: u8,
@@ -5453,12 +5522,14 @@ impl NvsCtx<'_> {
         cfg.reenum_flag_addr = Some(self.reenum_addr());
         cfg.p2_pin_mask = 0xFF;
         cfg.track_sfr_writes = true;
-        if self.has_mixer {
+        if self.has_ext_codec {
             cfg.codec_i2c = Some(CodecI2cConfig {
                 respond: true,
                 stuck_scl_low: false,
             });
-            cfg.p0_val = Some(0xCB);
+            if self.has_mixer {
+                cfg.p0_val = Some(0xCB);
+            }
         }
         let opts = ProfileOptions {
             cfg,
@@ -6038,7 +6109,7 @@ fn check_nvs_rollover_and_power_cut(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         3,
         1,
         u8::from(ctx.has_spdif),
-        1,
+        u8::from(ctx.has_tx),
         65,
         45,
         55,
@@ -6439,7 +6510,7 @@ fn check_nvs_rollover_and_power_cut(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         2,
         1,
         u8::from(ctx.has_spdif),
-        1,
+        u8::from(ctx.has_tx),
         62,
         42,
         58,
@@ -6730,6 +6801,7 @@ fn check_nvs_undersized_flash(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
 fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     let busy_addr = sym_u16(ctx.syms, "_codec_i2c_busy")?;
     let hid_if = ctx.hid_if;
+    let numbered = ctx.v3;
     let flash = make_nvs_flash(ctx.v3);
 
     // 1. Defer while codec_i2c_busy != 0, then complete once cleared.
@@ -6744,20 +6816,20 @@ fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     s_defer.extend(hid_cfg_steps(
         "mut0",
         [0xA0, 0x03, 0, 1, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
     s_defer.push(HostStep::poke_xram(busy_addr as u16, 1));
     s_defer.extend(hid_cfg_steps(
         "save_busy",
         [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
     s_defer.extend(hid_cfg_steps(
         "save_dup",
         [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
     s_defer.push(HostStep::wait(5_000));
@@ -6772,7 +6844,7 @@ fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     s_defer.extend(hid_cfg_steps(
         "st_waiting",
         [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
     s_defer.push(HostStep::poke_xram(busy_addr as u16, 0));
@@ -6780,7 +6852,7 @@ fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     s_defer.extend(hid_cfg_steps(
         "st_done",
         [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
 
@@ -6793,23 +6865,29 @@ fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         20_000_000,
         |_, _| {},
     )?;
-    if hid_cfg_reply(&res_defer, "save_busy", true)?[2] != 1
-        || hid_cfg_reply(&res_defer, "save_busy", true)?[7] != 0
-        || hid_cfg_reply(&res_defer, "save_dup", true)?[7] != 2
+    if hid_cfg_reply(&res_defer, "save_busy", numbered)?[2] != 1
+        || hid_cfg_reply(&res_defer, "save_busy", numbered)?[7] != 0
+        || hid_cfg_reply(&res_defer, "save_dup", numbered)?[7] != 2
     {
         return Err(EmuError::Assertion(format!(
             "{}: codec busy pending/duplicate reply mismatch",
             ctx.target
         )));
     }
-    assert_nvs_status(&res_defer, "st_waiting", true, [1, 0, 0x02, 0xFF, 0, 0])?;
+    assert_nvs_status(&res_defer, "st_waiting", numbered, [1, 0, 0x02, 0xFF, 0, 0])?;
     if *busy_wr_ops.lock().expect("lock") != Some((0, 0)) {
         return Err(EmuError::Assertion(format!(
             "{}: NVS wrote/erased SPI while codec_i2c_busy != 0",
             ctx.target
         )));
     }
-    assert_nvs_status(&res_defer, "st_done", true, [0, 0, 0x0B, 0, 1, 0])?;
+    let mix_bit = if ctx.has_mixer { 0x08 } else { 0x00 };
+    assert_nvs_status(
+        &res_defer,
+        "st_done",
+        numbered,
+        [0, 0, 0x03 | mix_bit, 0, 1, 0],
+    )?;
 
     // 2. Persistent codec_i2c_busy != 0 times out cleanly with last_err=3 and 0 SPI writes.
     let mut s_to = vec![
@@ -6822,19 +6900,19 @@ fn check_nvs_codec_busy(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
     s_to.extend(hid_cfg_steps(
         "save_to",
         [0xA0, 0x0B, 1, 0, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
     s_to.push(ctx.wait_nvs_idle());
     s_to.extend(hid_cfg_steps(
         "st_to",
         [0xA0, 0x0B, 0, 0, 0, 0, 0, 0],
-        true,
+        numbered,
         hid_if,
     ));
 
     let res_to = ctx.run_sim(ctx.code, &flash, s_to, true, false, 30_000_000, |_, _| {})?;
-    assert_nvs_status(&res_to, "st_to", true, [0, 3, 0x02, 0xFF, 0, 0])?;
+    assert_nvs_status(&res_to, "st_to", numbered, [0, 3, 0x02, 0xFF, 0, 0])?;
     if count_spi_wr_erase(&res_to.model.flash_log) != 0 || res_to.model.flash != flash {
         return Err(EmuError::Assertion(format!(
             "{}: codec busy timeout emitted SPI writes",
@@ -7744,8 +7822,10 @@ fn check_low_latency_genlock(
         script.push(HostStep::snapshot("v3_nv12_ll0"));
 
         let res = run_emu(code, &flash_bytes, script, true, 4, 0xFF, 36_000_000)?;
-        let xr_auto = &res.snapshot("v3_rgb_auto")?.x;
-        let xr_ll1 = &res.snapshot("v3_rgb_ll1")?.x;
+        let s_rgb_auto = res.snapshot("v3_rgb_auto")?;
+        let s_rgb_ll1 = res.snapshot("v3_rgb_ll1")?;
+        let xr_auto = &s_rgb_auto.x;
+        let xr_ll1 = &s_rgb_ll1.x;
         let xy_ll1 = &res.snapshot("v3_yuy2_ll1")?.x;
         let xn_ll1 = &res.snapshot("v3_nv12_ll1")?.x;
         let xn_50 = &res.snapshot("v3_nv12_50")?.x;
@@ -7754,6 +7834,12 @@ fn check_low_latency_genlock(
             return Err(EmuError::Assertion(format!(
                 "{target}: V3 RGB24 59Hz PATH_MODE mismatch (auto=0x{:02X} want 0x01, ll1=0x{:02X} want 0x20)",
                 xr_auto[0x1F00], xr_ll1[0x1F00]
+            )));
+        }
+        if s_rgb_ll1.cap_enables <= s_rgb_auto.cap_enables {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V3 live low_latency toggle did not re-apply frame rate (cap_enables {} -> {})",
+                s_rgb_auto.cap_enables, s_rgb_ll1.cap_enables
             )));
         }
         if xy_ll1[0x1F00] != 0x02 {
@@ -7982,6 +8068,68 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         ));
         s1.push(HostStep::wait(40_000));
     }
+
+    // 4b. TX_BLANK_OPT_P21_BTN guard (V2 unsupported, V3 ok) + TX_PARAM_AUD_FLAGS TX_DIRTY_CAP
+    s1.extend(hid_cfg_steps(
+        "tx_bopt_p21",
+        [0xA0, 0x0C, 1, 1, 0x04, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.extend(hid_cfg_steps(
+        "tx_bopt_0",
+        [0xA0, 0x0C, 1, 1, 0x00, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    if ctx.has_tx {
+        s1.push(HostStep::control_in("uac_in_alt1", set_if_req(3, 1)));
+        s1.extend(hid_cfg_steps(
+            "tx_cap_blank_only",
+            [0xA0, 0x0C, 2, 0x20, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::snapshot("snap_cap_unmuted"));
+        s1.extend(hid_cfg_steps(
+            "tx_aflg_cap_mute",
+            [0xA0, 0x0C, 1, 8, 0x01, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::snapshot("snap_cap_aflg_mute"));
+        s1.extend(hid_cfg_steps(
+            "tx_aflg_cap_unmute",
+            [0xA0, 0x0C, 1, 8, 0x00, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::snapshot("snap_cap_aflg_unmute"));
+        s1.extend(hid_cfg_steps(
+            "tx_cap_unblank",
+            [0xA0, 0x0C, 2, 0x00, 0, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s1.push(HostStep::control_in("uac_in_alt0", set_if_req(3, 0)));
+    } else {
+        s1.extend(hid_cfg_steps(
+            "tx_aflg_unsup",
+            [0xA0, 0x0C, 1, 8, 0x01, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+    }
+    s1.extend(hid_cfg_steps(
+        "tx_bopt_restore",
+        [0xA0, 0x0C, 1, 1, 0x02, 0, 0, 0],
+        numbered,
+        hid_if,
+    ));
+    s1.push(HostStep::wait(40_000));
 
     // 5. UVC XU CS 9..16 checks (GET_LEN/INFO/MIN/MAX/RES/DEF/CUR + SET_CUR + OOR STALLs)
     let mscf_off_xu = find_mscf(ctx.code, ctx.v3)?;
@@ -8299,6 +8447,42 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
         )));
     }
 
+    let bopt_p21 = hid_cfg_reply(&res1, "tx_bopt_p21", numbered)?;
+    if ctx.v3 {
+        if bopt_p21 != [0xA0, 0x8C, 1, 0x04, 0, 0, 0, 0] {
+            return Err(EmuError::Assertion(format!(
+                "{}: S-series rejected TX_BLANK_OPT_P21_BTN: {}",
+                ctx.target,
+                hex_str(bopt_p21)
+            )));
+        }
+    } else if bopt_p21 != [0xA0, 0x8C, 1, 0, 0, 0, 0, 3] {
+        return Err(EmuError::Assertion(format!(
+            "{}: V2 did not refuse TX_BLANK_OPT_P21_BTN with err=3: {}",
+            ctx.target,
+            hex_str(bopt_p21)
+        )));
+    }
+    if ctx.has_tx {
+        let x_cap_u = &res1.snapshot("snap_cap_unmuted")?.x;
+        let x_cap_m = &res1.snapshot("snap_cap_aflg_mute")?.x;
+        let x_cap_u2 = &res1.snapshot("snap_cap_aflg_unmute")?.x;
+        if (x_cap_u[0xF0B0] & 0x04) != 0
+            || (x_cap_m[0xF0B0] & 0x04) != 0x04
+            || (x_cap_u2[0xF0B0] & 0x04) != 0
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: TX_PARAM_AUD_FLAGS TX_DIRTY_CAP mismatch F0B0: unmuted=0x{:02X} mute=0x{:02X} unmute2=0x{:02X}",
+                ctx.target, x_cap_u[0xF0B0], x_cap_m[0xF0B0], x_cap_u2[0xF0B0]
+            )));
+        }
+    } else if hid_cfg_reply(&res1, "tx_aflg_unsup", numbered)?[7] != 3 {
+        return Err(EmuError::Assertion(format!(
+            "{}: non-TX did not refuse TX_PARAM_AUD_FLAGS with err=3",
+            ctx.target
+        )));
+    }
+
     // Verify UVC XU CS 9..16 metadata, SET_CUR, and OOR STALLs
     for (idx, cs) in (9..=16u8).enumerate() {
         let want_len = if cs == 15 { [8u8, 0] } else { [1, 0] };
@@ -8452,6 +8636,95 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             hex_str(b2_g1)
         )));
     }
+
+    if ctx.has_tx {
+        let ta = tx_act_addr.ok_or_else(|| EmuError::Assertion("missing _tx_active".into()))?;
+        let tx_dirty_addr = sym_u16(ctx.syms, "_tx_ctrl_dirty")?;
+        let vsif_mode = hdmi_mode("4k30_y444_vsif")
+            .ok_or_else(|| EmuError::Assertion("missing 4k30_y444_vsif".into()))?
+            .with_overrides(true, &[(0xE3E4, 0x0000_0008), (0xE368, 0xDEAD_BEEF)]);
+        let mut s_vsif = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::sink_hpd(true, Some(build_dirty_hdmi20_edid_256())),
+            HostStep::hdmi_raw_mode("4k30_raw_vsif", vsif_mode),
+            HostStep::hdmi_wait_cond(
+                "vsif_lock",
+                WaitCond::new(move |c, _| {
+                    c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[ta] == 1
+                }),
+                3_000_000,
+            ),
+            HostStep::wait(40_000),
+            HostStep::snapshot("vsif_auto"),
+        ];
+        s_vsif.extend(hid_cfg_steps(
+            "vsif_pt",
+            [0xA0, 0x0C, 1, 5, 1, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s_vsif.push(HostStep::hdmi_wait_cond(
+            "vsif_pt_sync",
+            WaitCond::new(move |c, _| c.x[tx_dirty_addr] == 0),
+            500_000,
+        ));
+        s_vsif.push(HostStep::wait(40_000));
+        s_vsif.push(HostStep::snapshot("vsif_pt_snap"));
+        s_vsif.extend(hid_cfg_steps(
+            "vsif_strip",
+            [0xA0, 0x0C, 1, 5, 2, 0, 0, 0],
+            numbered,
+            hid_if,
+        ));
+        s_vsif.push(HostStep::hdmi_wait_cond(
+            "vsif_strip_sync",
+            WaitCond::new(move |c, _| c.x[tx_dirty_addr] == 0),
+            500_000,
+        ));
+        s_vsif.push(HostStep::wait(40_000));
+        s_vsif.push(HostStep::snapshot("vsif_strip_snap"));
+
+        let res_vsif = ctx.run_sim(
+            ctx.code,
+            &flash0,
+            s_vsif,
+            false,
+            false,
+            15_000_000,
+            |_, _| {},
+        )?;
+        let x_auto = &res_vsif.snapshot("vsif_auto")?.x;
+        let x_pt = &res_vsif.snapshot("vsif_pt_snap")?.x;
+        let x_strip = &res_vsif.snapshot("vsif_strip_snap")?.x;
+        if (x_auto[0xFB0F] & 0x01) != 0
+            || (x_pt[0xFB0F] & 0x01) != 0x01
+            || (x_strip[0xFB0F] & 0x01) != 0
+        {
+            return Err(EmuError::Assertion(format!(
+                "{}: TX_VSIF_PASSTHROUGH HW mismatch FB0F: auto=0x{:02X} pt=0x{:02X} strip=0x{:02X}",
+                ctx.target, x_auto[0xFB0F], x_pt[0xFB0F], x_strip[0xFB0F]
+            )));
+        }
+        let saw_raw_vsif = res_vsif
+            .model
+            .tx_infoframes
+            .iter()
+            .any(|(itype, ver, ilen, pkt)| {
+                *itype == 0x81
+                    && *ver == 1
+                    && *ilen == 8
+                    && pkt.len() >= 8
+                    && pkt[1..8] == [0x03, 0x0C, 0x00, 0xEF, 0xBE, 0xAD, 0xDE]
+            });
+        if !saw_raw_vsif {
+            return Err(EmuError::Assertion(format!(
+                "{}: TX_VSIF_PASSTHROUGH did not emit raw RX VSIF packet: {:?}",
+                ctx.target, res_vsif.model.tx_infoframes
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -8596,6 +8869,7 @@ fn check_spi_nvs_persistence(
         has_tx: (cap_flags & 0x01) != 0,
         has_spdif: (cap_flags & 0x02) != 0,
         has_aspect: (cap_flags & 0x80) != 0,
+        has_ext_codec: (cap_flags & 0x04) != 0,
         has_mixer: v3 && (cap_flags & 0x04) != 0,
         has_uac_out: syms.contains_key("_alt_aud_out"),
         hid_if: normal_hid_if(syms),
@@ -8608,7 +8882,7 @@ fn check_spi_nvs_persistence(
     check_nvs_rollover_and_power_cut(&ctx)?;
     check_nvs_undersized_flash(&ctx)?;
     check_nvs_cap_clamping(&ctx)?;
-    if ctx.has_mixer {
+    if ctx.has_ext_codec {
         check_nvs_codec_busy(&ctx)?;
     }
     check_nvs_recovery_and_security(&ctx)?;
@@ -8660,6 +8934,7 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     } else {
         check_v2_aspect_ratio(&code, &syms, &args.target)?;
         check_v2_wave3b_ultrawide_and_pr(&code, &syms, &args.target)?;
+        check_v2_aspect_default_2(&bin_bytes, &syms, &args.target)?;
     }
     let xu_ok = check_uvc_xu(
         &code,

@@ -160,7 +160,7 @@ V3 supports 48 kHz, 96 kHz, and 192 kHz N/M rate triplets, 24-bit samples, and 6
 | Bit | Mask | Function |
 |---|---|---|
 | `b0` | `0x01` | Active |
-| `b2` | `0x04` | Hardware mute (mirrored to `REG_UAC_MUTE` `0xD09D`) |
+| `b2` | `0x04` | Hardware mute (mirrored to `REG_UAC_MUTE` `0xD09D`; when `MS_UAC_OUT=1`, `0xF0B0[2]` tracks capture mute while `0xD09D` tracks UAC OUT mute including `alt_aud_out == 0`) |
 | `b3` | `0x08` | V3 stream enable |
 | `b4` | `0x10` | 24-bit PCM |
 | `b6` | `0x40` | 6-channel PCM |
@@ -182,7 +182,7 @@ All four targets expose a unity-gain (0 dB bypass) UAC 1.0 capture interface wit
 | Direction | Interfaces / Endpoint | Transfer Type | Topology / Controls |
 |---|---|---|---|
 | Capture (all targets) | IF 2 (AC) + IF 3 (AS), EP5 (`0x82`) | Sync Iso IN (`bmAttributes = 0x0D`), USB SOF-locked fixed nominal packets | `IT(1, 0x0602) -> FU(2, Master Mute) -> OT(3, 0x0101)` |
-| Playback (`ms2131s`, `ms2131s-hud`, or `-Duac_out=true`) | IF 4 / EP4 (`0x02`) | Adaptive Iso OUT (`bmAttributes = 0x09`), 48 kHz 16-bit 2ch (192 B) | `FU(5, Master Mute)` only |
+| Playback (`ms2131s`, `ms2131s-6ch`, `ms2131s-hud`, or `-Duac_out=true`) | IF 4 / EP4 (`0x02`) | Adaptive Iso OUT (`bmAttributes = 0x09`), 48 kHz 16-bit 2ch (192 B) | `FU(5, Master Mute)` only |
 
 IF 3 alternate settings map directly to `0xF0B0`, channel packing, and `MUX4`:
 
@@ -201,13 +201,14 @@ IF 3 alternate settings map directly to `0xF0B0`, channel packing, and `MUX4`:
 Host audio stacks handle multi-alt UAC descriptors and 5.1 channel maps differently across operating systems:
 
 - **Composite topology**: `-Duac_6ch=true` (`ms2131s-6ch`, or `-Dchip=ms2130s -Duac_6ch=true`) and `-Duac_6ch_24bit=true` drop only the stereo UAC alts from IF 3 and pair with a 6ch LPCM (`0x0D`) + 5.1 (`0x0F`) fallback EDID.
+- **Fallback EDID LPCM sample rates**: V3 fallback EDID (`MS2130S` / `MS2131S`, both 2ch and 6ch) advertises 32, 44.1, 48, 88.2, and 96 kHz (`sample_rates_mask = 0x1F`) to match V3 UAC Alt 1 (`96 kHz / 24-bit / 2ch`), whereas V2 fallback EDID (`MS2130` / `MS2131`) stays at 32, 44.1, and 48 kHz (`sample_rates_mask = 0x07`).
 - **SMPTE 5.1 channel order**: With `0xF0BA = 0x23`, slots map to `0:FL, 1:FR, 2:FC, 3:LFE, 4:BL, 5:BR` without software channel swapping. Restore raw CEA-861 (`LFE`/`FC`) order at runtime with:
 
 ```sh
 ms213xtool reg write --apply xdata 0xF0BA 0x32
 ```
 
-- **Windows (`usbaudio.sys`)**: Windows latches Alt 1 only (use `-6ch` builds) and caches endpoint format by VID, PID, and serial. Setting `MS_UAC_6CH=1` bumps `bcdDevice` (`0x3101`/`0x2101` vs `0x3100`/`0x2100`) and increments the last ASCII digit of the USB serial mod 10 (skipped when `serial_override` is explicitly set) so a replug or `--reboot` enumerates a fresh 6ch endpoint. Capture with WASAPI rather than DirectShow (`dshow` forces 2ch).
+- **Windows (`usbaudio.sys`)**: Windows latches Alt 1 only (use `-6ch` builds) and caches endpoint format by VID, PID, and serial. Setting `MS_UAC_6CH=1` sets `bcdDevice` low-byte bit 0 (`0x01`, or `0x02` for `MS_UAC_6CH_24BIT=1`) alongside bit 2 (`0x04`) when `MS_UAC_OUT=1` (`0x3105`/`0x2105` on `ms2131s-6ch` vs `0x3104`/`0x2104` on `ms2131s`, or `0x3101`/`0x2101` without UAC OUT), and increments the last ASCII digit of the USB serial mod 10 (`+1` for 16-bit, `+2` for 24-bit) or the last JEDEC `0x4B` UID hex nibble mod 16 (skipped when `serial_override` is explicitly set) so a replug or `--reboot` enumerates a fresh 6ch endpoint. Capture with WASAPI rather than DirectShow (`dshow` forces 2ch).
 - **Linux**: Default 4-alt S-series images already stream 6ch on Alt 3, but the fallback EDID advertises 2ch LPCM until a 6ch EDID is loaded (volatile until replug) or a `-6ch` image is flashed:
 
 ```sh
@@ -254,7 +255,7 @@ Enabling S/PDIF output unmasks the RX audio bus, configures ASP clocks and frami
 | `0xD0AB` | `0x03` |
 | `0xD0AC` | `0x00` |
 
-Disabling S/PDIF reverses `0xD090`, `0xD09C`, and `0xD0AA` when `MS_HAS_EXT_CODEC=0`. When `MS_HAS_EXT_CODEC=1` (MS2131 and MS2131S), ASP remains active unconditionally across init and rate changes to keep CJC8988 I2S clocks running (`REG_ASP_FORMAT` = `0x11` on MS2131, `0x21` on MS2131S), and disabling S/PDIF only returns `0xF01D[3:0]` to `0x2`.
+Disabling S/PDIF reverses `0xD090`, `0xD09C`, and `0xD0AA` when `MS_HAS_EXT_CODEC=0`. When `MS_HAS_EXT_CODEC=1` (MS2131 and MS2131S), ASP starts in `audio_init()` after AUPLL divider configuration and remains active unconditionally across init and rate changes to keep CJC8988 I2S clocks running (`REG_ASP_FORMAT` = `0x11` on MS2131, `0x21` on MS2131S), so disabling S/PDIF only returns `0xF01D[3:0]` to `0x2`.
 
 ## External CJC8988 Analog Codec
 
@@ -311,7 +312,7 @@ The 30-pair `cjc8988_init_table` (`byte0[7:1]` = reg, `byte0[0]` = bit 8, see [r
 4. **Power up VMID and headphone path**: Write `R25 = 0x0C0` (`2x50k VMID + VREF`, AIN/ADC off while mic idle) and `R26 = 0x1F8` (DAC + `LOUT1`/`ROUT1` + `LOUT2`/`ROUT2` on), then wait for VMID settle.
 5. **Ramp headphone output**: Set digital DAC near 0 dB (`R10/R11 = 0xFE`) and ramp analog `LOUT1V`/`ROUT1V` (`R2/R3`) and `LOUT2V`/`ROUT2V` (`R40/R41`, `ZC=1`) from `-73 dB` (`0x30`) to `-11 dB` (`0x6E`).
 
-At runtime, `hp_vol` (`1..255`) applies attenuation to analog `R2/R3` and `R40/R41` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) power on when `mic_plugged != 0`, `capture` is `mic`/`mix`, or `tx_ctrl.aud_src == mic` and unmuted.
+At runtime, `hp_vol` (`1..255`) applies attenuation to analog `R2/R3` and `R40/R41` (`0..-73 dB`, capped at `0 dB`) first and keeps digital `R10/R11` at `0.0/-0.5 dB` for `hp_vol >= 108`. Mic `AINL/R` and `ADCL/R` (`R25 = 0x0FC`) power on when `mic_plugged != 0`, `capture` is `mic`/`mix`, or `tx_ctrl.aud_src == mic` and unmuted. Both `rx_drop_lock()` clearing `aud_non_pcm` and delayed `audio_codec_init()` flag `MIXER_DIRTY_HP` so headphone mute stays synchronized with live non-PCM transitions.
 
 In 2ch UAC mode, `P0.6` (20-poll debounce) switches dynamic mic routing, while 6ch UAC always bypasses the mixer:
 
