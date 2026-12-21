@@ -18,6 +18,8 @@ extern volatile __data uint16_t frame_count;
 extern volatile __data uint16_t usb_idle_elapsed;
 extern volatile __data uint16_t usb_idle_timeout;
 extern volatile __data uint8_t  int1_tick_count;
+extern volatile __xdata uint8_t int1_t1_out[4];
+extern volatile __xdata uint8_t int1_vsync_seq;
 #if MS_DEMO_HOOKS && MS_DEMO_VSYNC_SWAP
 extern volatile __xdata uint8_t demo_swap_req;
 extern volatile __xdata uint8_t demo_next_buf;

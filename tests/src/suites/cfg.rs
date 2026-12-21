@@ -7434,42 +7434,146 @@ fn check_low_latency_genlock(
             is_locked.clone(),
             3_000_000,
         ));
+        script.push(uvc_set_step(
+            "c_yuy2_30",
+            2,
+            0,
+            1,
+            &make_vs_probe(1, 1, 333_333, 0),
+        ));
+        script.push(HostStep::wait(1_200_000));
+        script.push(HostStep::snapshot("v2_gl_30"));
+
         script.extend(hid_cfg_steps(
             "v2_ll0",
             [0xA0, 0x03, 22, 0, 0, 0, 0, 0],
             false,
             hid_if,
         ));
-        script.push(HostStep::wait(100_000));
+        script.push(HostStep::wait(200_000));
+        script.push(HostStep::snapshot("v2_ll0_30"));
+
+        script.push(uvc_set_step(
+            "c_yuy2_60b",
+            2,
+            0,
+            1,
+            &make_vs_probe(1, 1, 166_666, 0),
+        ));
+        script.push(HostStep::wait(1_200_000));
         script.push(HostStep::snapshot("v2_gl_off"));
 
-        let res = run_emu(code, &flash_bytes, script, false, 4, 0xFF, 28_000_000)?;
-        let xa = &res.snapshot("v2_auto")?.x;
-        let x60 = &res.snapshot("v2_gl_60")?.x;
-        let x50 = &res.snapshot("v2_gl_50")?.x;
-        let xoff = &res.snapshot("v2_gl_off")?.x;
-        if (xa[0xF58E] & 0x22) != 0 || (xa[0xF582] & 0x80) != 0 {
+        let res = run_emu(code, &flash_bytes, script, false, 4, 0xFF, 35_000_000)?;
+        let xa = &res.snapshot("v2_auto")?.x[..];
+        let x60 = &res.snapshot("v2_gl_60")?.x[..];
+        let x50 = &res.snapshot("v2_gl_50")?.x[..];
+        let x30 = &res.snapshot("v2_gl_30")?.x[..];
+        let x30_off = &res.snapshot("v2_ll0_30")?.x[..];
+        let xoff = &res.snapshot("v2_gl_off")?.x[..];
+        let rd24 = |x: &[u8], a: usize| u32::from(r16(x, a)) | (u32::from(x[a + 2]) << 16);
+        let is_sb_win = |x: &[u8]| {
+            rd24(x, 0xF591) == 0x00_0000
+                && rd24(x, 0xF584) == 0x1F_FFFF
+                && rd24(x, 0xF594) == 0x00_0000
+                && rd24(x, 0xF587) == 0x1F_FFFF
+        };
+        let is_pll2_210 =
+            |x: &[u8]| x[0xD121] == 3 && x[0xD122] == 1 && x[0xD123] == 69 && (x[0xD124] & 7) == 3;
+        let is_pll2_180 = |x: &[u8]| {
+            x[0xD121] == 3 && x[0xD122] == 1 && x[0xD123] == 0x4A && (x[0xD124] & 7) == 4
+        };
+        if (xa[0xF58E] & 0x22) != 0
+            || (xa[0xF582] & 0x80) != 0
+            || xa[0xF006] != 2
+            || r16(xa, 0xF622) != 2370
+            || r16(xa, 0xF624) != 1125
+            || !is_pll2_180(xa)
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}: V2 low_latency=0 unexpected single-buf (F58E=0x{:02X}, F582=0x{:02X})",
-                xa[0xF58E], xa[0xF582]
+                "{target}: V2 low_latency=0 unexpected state (F58E=0x{:02X}, F582=0x{:02X}, F006={}, htot={}, vt={}, D121..4={:02X} {:02X} {:02X} {:02X})",
+                xa[0xF58E],
+                xa[0xF582],
+                xa[0xF006],
+                r16(xa, 0xF622),
+                r16(xa, 0xF624),
+                xa[0xD121],
+                xa[0xD122],
+                xa[0xD123],
+                xa[0xD124]
             )));
         }
-        if (x60[0xF58E] & 0x22) != 0x22 || (x60[0xF582] & 0x80) != 0x80 {
+        if (x60[0xF58E] & 0x22) != 0x20
+            || (x60[0xF582] & 0x80) != 0x80
+            || !is_sb_win(x60)
+            || x60[0xF006] != 2
+            || !is_pll2_210(x60)
+            || r16(x60, 0xF622) != 2200
+            || r16(x60, 0xF624) != 1212
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}: V2 low_latency=1 60Hz single-buf inactive (F58E=0x{:02X}, F582=0x{:02X})",
-                x60[0xF58E], x60[0xF582]
+                "{target}: V2 low_latency=1 60Hz mismatch (F58E=0x{:02X}, F582=0x{:02X}, F006={}, vt={}, D123={})",
+                x60[0xF58E],
+                x60[0xF582],
+                x60[0xF006],
+                r16(x60, 0xF624),
+                x60[0xD123]
             )));
         }
-        if (x50[0xF58E] & 0x22) != 0 || (x50[0xF582] & 0x80) != 0 {
+        if (x50[0xF58E] & 0x22) != 0
+            || (x50[0xF582] & 0x80) != 0
+            || x50[0xF006] != 2
+            || !is_pll2_180(x50)
+            || r16(x50, 0xF624) != 1125
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}: V2 low_latency=1 50Hz out-of-range engaged single-buf (F58E=0x{:02X})",
-                x50[0xF58E]
+                "{target}: V2 low_latency=1 50Hz out-of-range engaged single-buf (F58E=0x{:02X}, vt={}, D123={})",
+                x50[0xF58E],
+                r16(x50, 0xF624),
+                x50[0xD123]
             )));
         }
-        if (xoff[0xF58E] & 0x22) != 0 || (xoff[0xF582] & 0x80) != 0 {
+        if (x30[0xF58E] & 0x22) != 0x20
+            || (x30[0xF582] & 0x80) != 0x80
+            || !is_sb_win(x30)
+            || x30[0xF006] != 2
+            || !is_pll2_210(x30)
+            || r16(x30, 0xF622) != 2200
+            || r16(x30, 0xF624) != 2424
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}: V2 low_latency=0 did not revert single-buf (F58E=0x{:02X})",
-                xoff[0xF58E]
+                "{target}: V2 low_latency=1 60->30 Phase A mismatch (F58E=0x{:02X}, F582=0x{:02X}, F006={}, htot={}, vtot={}, D123={})",
+                x30[0xF58E],
+                x30[0xF582],
+                x30[0xF006],
+                r16(x30, 0xF622),
+                r16(x30, 0xF624),
+                x30[0xD123]
+            )));
+        }
+        if (x30_off[0xF58E] & 0x22) != 0x22
+            || (x30_off[0xF582] & 0x80) != 0x80
+            || x30_off[0xF006] != 5
+            || !is_pll2_180(x30_off)
+            || r16(x30_off, 0xF622) != 2370
+            || r16(x30_off, 0xF624) != 1125
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 low_latency=0 60->30 did not revert (F58E=0x{:02X}, F006={}, vtot={}, D123={})",
+                x30_off[0xF58E],
+                x30_off[0xF006],
+                r16(x30_off, 0xF624),
+                x30_off[0xD123]
+            )));
+        }
+        if (xoff[0xF58E] & 0x22) != 0
+            || (xoff[0xF582] & 0x80) != 0
+            || xoff[0xF006] != 2
+            || !is_pll2_180(xoff)
+            || r16(xoff, 0xF624) != 1125
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 low_latency=0 did not revert single-buf (F58E=0x{:02X}, F006={}, D123={})",
+                xoff[0xF58E], xoff[0xF006], xoff[0xD123]
             )));
         }
     } else {

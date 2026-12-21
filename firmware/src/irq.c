@@ -16,6 +16,8 @@ volatile __data uint16_t frame_count = 0;
 volatile __data uint16_t usb_idle_elapsed = 0;
 volatile __data uint16_t usb_idle_timeout = 100U;
 volatile __data uint8_t  int1_tick_count = 0;
+volatile __xdata uint8_t int1_t1_out[4];
+volatile __xdata uint8_t int1_vsync_seq;
 #if MS_DEMO_HOOKS && MS_DEMO_VSYNC_SWAP
 volatile __xdata uint8_t demo_swap_req = 0U;
 volatile __xdata uint8_t demo_next_buf = 0U;
@@ -51,6 +53,18 @@ INTERRUPT(int1_isr, 2)
             if (++XBYTE[XRAM_TELEMETRY_BASE + 0x1EU] == 0U)
                 XBYTE[XRAM_TELEMETRY_BASE + 0x1FU]++;
         }
+    }
+    {
+        uint8_t b3;
+
+        do {
+            b3 = T1_BF;
+            int1_t1_out[0] = T1_BC;
+            int1_t1_out[1] = T1_BD;
+            int1_t1_out[2] = T1_BE;
+            int1_t1_out[3] = b3;
+        } while (b3 != T1_BF);
+        int1_vsync_seq++;
     }
 #if MS_DEMO_HOOKS
 #if MS_DEMO_VSYNC_SWAP

@@ -174,6 +174,7 @@ pub enum HostAction {
     DisableErase(Vec<u8>),
     SetSoffn(u16),
     PulseAvi,
+    PulseInt1,
     SetOtgStall(bool),
     ArmEventTrigger {
         label: String,
@@ -471,6 +472,13 @@ impl HostStep {
         Self {
             name: "__pulse_avi__".into(),
             action: HostAction::PulseAvi,
+        }
+    }
+
+    pub fn pulse_int1() -> Self {
+        Self {
+            name: "__pulse_int1__".into(),
+            action: HostAction::PulseInt1,
         }
     }
 
@@ -1200,6 +1208,9 @@ pub struct ChipModel {
     has_xram_watch: bool,
     pub xram_watch_log: Vec<(u64, u16, u8)>,
     fast_until: u64,
+    t1_accum: u64,
+    t1_last_ic: u64,
+    t1_was_running: bool,
 }
 
 impl ChipModel {
@@ -1467,6 +1478,9 @@ impl ChipModel {
             has_xram_watch,
             xram_watch_log: Vec::new(),
             fast_until: 0,
+            t1_accum: 0,
+            t1_last_ic: 0,
+            t1_was_running: false,
         };
         model.recompute_fast_until();
         model
@@ -3017,7 +3031,14 @@ impl ChipModel {
                 self.next_at = Some(cpu.icount + 500);
             }
             HostAction::SetSoffn(uf) => {
-                self.soffn_uf = uf & 0x3FFF;
+                self.t1_sync(cpu);
+                let next_uf = uf & 0x3FFF;
+                if self.t1_was_running {
+                    let duf = u64::from(next_uf.wrapping_sub(self.soffn_uf) & 0x3FFF);
+                    let (_, mhz) = self.t1_span_and_mhz(cpu);
+                    self.t1_accum = self.t1_accum.wrapping_add(duf.saturating_mul(125 * mhz));
+                }
+                self.soffn_uf = next_uf;
                 let dsts = (self.rega_c70c_dsts & !(0x3FFF << 3)) | (u32::from(self.soffn_uf) << 3);
                 self.set_rega(0xC70C, dsts);
                 push_note(
@@ -3031,6 +3052,14 @@ impl ChipModel {
                 let v = get_le32(&*cpu.x, 0xEF80) | (1 << 18);
                 put_le32(&mut *cpu.x, 0xEF80, v);
                 push_note(&mut self.results, cpu.icount, "PULSE_AVI".into());
+                self.next_at = Some(cpu.icount + 500);
+            }
+            HostAction::PulseInt1 => {
+                cpu.sfr[0x88] |= 0x08;
+                if !self.cfg.is_s_series {
+                    cpu.x[0xF620] &= !0x01;
+                }
+                push_note(&mut self.results, cpu.icount, "PULSE_INT1".into());
                 self.next_at = Some(cpu.icount + 500);
             }
             HostAction::SetOtgStall(on) => {
@@ -3754,6 +3783,7 @@ impl Bus for ChipModel {
         if !self.has_pin_masks
             && self.codec_slave.is_none()
             && (a != 0xA0 || self.cfg.p2_pin_mask == 0xFF)
+            && !(0xBC..=0xBF).contains(&a)
             && !(0xC9..=0xDE).contains(&a)
         {
             return Some(cpu.sfr[usize::from(a)]);
@@ -3769,7 +3799,14 @@ impl Bus for ChipModel {
             && !self.osd_audit_active
             && !matches!(
                 a,
-                0xA0 | 0xA8 | 0xC7..=0xCA | 0xD1..=0xD4 | 0xD9..=0xDC | 0xFA | 0xFC..=0xFE
+                0x88 | 0xA0
+                    | 0xA8
+                    | 0xBC..=0xBF
+                    | 0xC7..=0xCA
+                    | 0xD1..=0xD4
+                    | 0xD9..=0xDC
+                    | 0xFA
+                    | 0xFC..=0xFE
             )
         {
             return;
@@ -3779,6 +3816,29 @@ impl Bus for ChipModel {
 }
 
 impl ChipModel {
+    fn t1_sync(&mut self, cpu: &C51) {
+        if self.t1_was_running {
+            let di = cpu.icount.saturating_sub(self.t1_last_ic);
+            self.t1_accum = self.t1_accum.wrapping_add(di.saturating_mul(2));
+        }
+        self.t1_last_ic = cpu.icount;
+    }
+
+    fn t1_span_and_mhz(&self, cpu: &C51) -> (u64, u64) {
+        let seed = u32::from_le_bytes([cpu.sfr[0xBC], cpu.sfr[0xBD], cpu.sfr[0xBE], cpu.sfr[0xBF]]);
+        let span = u64::from(u32::MAX - seed) + 1;
+        let mhz = if seed == 0xFD23_93FF { 48 } else { 24 };
+        (span, mhz)
+    }
+
+    fn t1_live_u32(&mut self, cpu: &C51) -> u32 {
+        self.t1_sync(cpu);
+        let seed = u32::from_le_bytes([cpu.sfr[0xBC], cpu.sfr[0xBD], cpu.sfr[0xBE], cpu.sfr[0xBF]]);
+        let (span, _) = self.t1_span_and_mhz(cpu);
+        let rem = self.t1_accum % span;
+        seed.wrapping_add(rem as u32)
+    }
+
     fn sfr_read_slow(&mut self, cpu: &mut C51, a: u8) -> Option<u8> {
         let pin_mask = if self.cfg.pin_masks.is_empty() {
             if a == 0xA0 {
@@ -3817,6 +3877,10 @@ impl ChipModel {
         }
 
         let val: Option<u8> = match a {
+            0xBC..=0xBF => {
+                let v32 = self.t1_live_u32(cpu);
+                Some(((v32 >> (8 * u32::from(a - 0xBC))) & 0xFF) as u8)
+            }
             0xC9 => {
                 if self.spi_cs != 0 {
                     self.record_cold_reset_event(cpu, ColdResetEventKind::SpimDataDrain);
@@ -3899,6 +3963,14 @@ impl ChipModel {
         match a {
             0x80 => {
                 self.p0_writes.push((cpu.icount, cpu.cur_pc, v));
+            }
+            0x88 => {
+                self.t1_sync(cpu);
+                self.t1_was_running = (v & 0x40) != 0;
+            }
+            0xBC..=0xBF => {
+                self.t1_accum = 0;
+                self.t1_last_ic = cpu.icount;
             }
             0xFD if self.cfg.is_s_series => {
                 // SFR 0xFD is read-only boot status (0x02) on V3 silicon.
@@ -4333,5 +4405,64 @@ mod tests {
         m.tick(&mut cpu);
         assert!(m.wait_cond.is_none());
         assert!(m.error.is_none());
+    }
+
+    #[test]
+    fn t1_counter_runs_only_with_tr1_and_wraps_seed() {
+        let mut cpu = C51::new(&[0x00]);
+        let cfg = ChipModelConfig::v2(4);
+        let mut m = ChipModel::new(&mut cpu, cfg, vec![0xFFu8; 0x100], Vec::new());
+
+        // Write 24 MHz 1-second reload seed (0xFE91C9FF) with TR1 stopped.
+        let seed: u32 = 0xFE91_C9FF;
+        for (i, b) in seed.to_le_bytes().into_iter().enumerate() {
+            let a = 0xBC + i as u8;
+            cpu.sfr[usize::from(a)] = b;
+            m.sfr_write(&mut cpu, a, b);
+        }
+        cpu.icount = 5_000;
+        let r0 = u32::from_le_bytes([
+            m.sfr_read(&mut cpu, 0xBC).unwrap(),
+            m.sfr_read(&mut cpu, 0xBD).unwrap(),
+            m.sfr_read(&mut cpu, 0xBE).unwrap(),
+            m.sfr_read(&mut cpu, 0xBF).unwrap(),
+        ]);
+        assert_eq!(r0, seed);
+
+        // Start TR1 (TCON bit 6) and advance icount.
+        cpu.sfr[0x88] = 0x40;
+        m.sfr_write(&mut cpu, 0x88, 0x40);
+        cpu.icount = 6_000;
+        let r1 = u32::from_le_bytes([
+            m.sfr_read(&mut cpu, 0xBC).unwrap(),
+            m.sfr_read(&mut cpu, 0xBD).unwrap(),
+            m.sfr_read(&mut cpu, 0xBE).unwrap(),
+            m.sfr_read(&mut cpu, 0xBF).unwrap(),
+        ]);
+        assert_eq!(r1, seed + 2_000);
+        // Raw seed in cpu.sfr stays preserved for boot-state checks.
+        assert_eq!(
+            u32::from_le_bytes([cpu.sfr[0xBC], cpu.sfr[0xBD], cpu.sfr[0xBE], cpu.sfr[0xBF]]),
+            seed
+        );
+
+        // Wrap around 0xFFFFFFFF -> 0xFE91C9FF after 24,000,001 ticks (12,000,000.5 insns).
+        cpu.icount = 5_000 + 12_000_000;
+        let r_max = u32::from_le_bytes([
+            m.sfr_read(&mut cpu, 0xBC).unwrap(),
+            m.sfr_read(&mut cpu, 0xBD).unwrap(),
+            m.sfr_read(&mut cpu, 0xBE).unwrap(),
+            m.sfr_read(&mut cpu, 0xBF).unwrap(),
+        ]);
+        assert_eq!(r_max, 0xFFFF_FFFF);
+
+        cpu.icount = 5_000 + 12_000_001;
+        let r_wrap = u32::from_le_bytes([
+            m.sfr_read(&mut cpu, 0xBC).unwrap(),
+            m.sfr_read(&mut cpu, 0xBD).unwrap(),
+            m.sfr_read(&mut cpu, 0xBE).unwrap(),
+            m.sfr_read(&mut cpu, 0xBF).unwrap(),
+        ]);
+        assert_eq!(r_wrap, seed + 1);
     }
 }

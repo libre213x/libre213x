@@ -2,6 +2,7 @@
 #include "ms213x.h"
 #include "reg_sys.h"
 #include "reg_video.h"
+#include "reg_hdmi_rx.h"
 #include "reg_ops.h"
 #include "config.h"
 #include "cfg.h"
@@ -82,6 +83,95 @@ uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms) MS_SAMEBANK
     if (ms > max_ms)
         return max_ms;
     return (uint8_t)ms;
+}
+
+#define T1_PERIOD_TICKS ((uint32_t)MS_CPU_MHZ * 1000000UL)
+
+__xdata uint32_t gl_x_tin;
+__xdata uint32_t gl_x_tout;
+__xdata uint16_t gl_x_vtc_lo;
+__xdata uint8_t  gl_x_vtc_hi;
+static __xdata uint8_t gl_x_vsync;
+
+/* Carry-safe 32-bit Timer 1 counter read into gl_x_tin. */
+void gl_t1_read_in(void) MS_SAMEBANK
+{
+    uint8_t b3;
+
+    EA = 0;
+    do {
+        b3 = T1_BF;
+        ((__xdata uint8_t *)&gl_x_tin)[0] = T1_BC;
+        ((__xdata uint8_t *)&gl_x_tin)[1] = T1_BD;
+        ((__xdata uint8_t *)&gl_x_tin)[2] = T1_BE;
+        ((__xdata uint8_t *)&gl_x_tin)[3] = b3;
+    } while (b3 != T1_BF);
+    EA = 1;
+}
+
+/* Sample VTC, AVI InfoFrame IRQ (bit 18), and INT1 VSYNC edge under EA=0.
+ * Returns bit 0 = AVI IRQ, bit 1 = INT1 output VSYNC edge. */
+uint8_t gl_poll_rx_edge(uint8_t armed) MS_SAMEBANK
+{
+    uint8_t ev = 0U;
+
+    EA = 0;
+    gl_x_vtc_lo = (uint16_t)XBYTE[RX_TIM_VCNT] | ((uint16_t)XBYTE[RX_TIM_VCNT + 1U] << 8);
+    gl_x_vtc_hi = XBYTE[RX_TIM_VCNT + 2U];
+    (void)XBYTE[RX_TIM_VCNT + 3U];
+    (void)XBYTE[RX_IRQ_PKT_STS];
+    if ((XBYTE[RX_IRQ_PKT_STS + 2U] & 0x04U) != 0U) {
+        XBYTE[RX_IRQ_PKT_CLR]      = 0x00U;
+        XBYTE[RX_IRQ_PKT_CLR + 1U] = 0x00U;
+        XBYTE[RX_IRQ_PKT_CLR + 2U] = 0x04U;
+        XBYTE[RX_IRQ_PKT_CLR + 3U] = 0x00U;
+        ev = 0x01U;
+    }
+    if (int1_vsync_seq != gl_x_vsync) {
+        gl_x_vsync = int1_vsync_seq;
+        if (armed != 0U) {
+            gl_x_tout = *(const volatile __xdata uint32_t *)int1_t1_out;
+            frame_count = 0U;
+            ev |= 0x02U;
+        }
+    }
+    EA = 1;
+    return ev;
+}
+
+/* Convert gl_x_tout - gl_x_tin (with 1 s reload wraparound) into signed phase error vs tgt. */
+int16_t gl_t1_phase_err(uint16_t p, uint16_t tgt) MS_SAMEBANK
+{
+    uint32_t d;
+    uint8_t neg = 0U;
+    uint16_t dt16;
+    int16_t e;
+
+    d = gl_x_tout - gl_x_tin;
+    if ((((__xdata uint8_t *)&d)[3] & 0x80U) != 0U)
+        d += T1_PERIOD_TICKS + 1UL;
+    if (d > (T1_PERIOD_TICKS >> 1)) {
+        d = (T1_PERIOD_TICKS + 1UL) - d;
+        neg = 1U;
+    }
+#if MS_CPU_MHZ >= 48U
+    dt16 = (uint16_t)(((d / (uint32_t)(MS_CPU_MHZ / 48U)) + 187UL) / 375UL);
+#else
+    dt16 = (uint16_t)(((d << 1) + 187UL) / 375UL);
+#endif
+    while (dt16 >= p)
+        dt16 -= p;
+    if (neg != 0U)
+        dt16 = (uint16_t)(p - dt16);
+    e = (int16_t)dt16 - (int16_t)tgt;
+    {
+        int16_t half = (int16_t)(p >> 1);
+        if (e < -half)
+            e += (int16_t)p;
+        else if (e > half)
+            e -= (int16_t)p;
+    }
+    return e;
 }
 
 /* Stock peaking control (REG_SHARPNESS[0]): off in MJPEG, raw bypass, or RGB24 bypass. */
@@ -629,9 +719,15 @@ void cfg_apply_claimed(void)
     if (dirty2 & CFG_DIRTY2_EDID_CMD)
         edid_apply_runtime_cmd(cfg_claim.edid_act, cfg_claim.edid_hold);
 
-#if MS_ASPECT_CAPABLE
-    if (dirty2 & (CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_LOW_LATENCY))
+#if !MS_IS_S_SERIES
+    if (dirty2 & CFG_DIRTY2_LOW_LATENCY) {
+        if (video_running != 0U)
+            frame_rate_apply();
+        else
+            uvc_mark_vs_dirty();
+    } else if (dirty2 & (CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT)) {
         video_aspect_reapply();
+    }
 #else
     if (dirty2 & (CFG_DIRTY2_DEINT | CFG_DIRTY2_LOW_LATENCY)) {
         uint8_t cap_active = video_capture_pause();

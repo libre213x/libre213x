@@ -255,7 +255,6 @@ static __xdata uint16_t s_otg_win[4];
 static __xdata uint8_t  s_gl_flags;
 static __xdata uint8_t  s_gl_settle;
 static __xdata uint8_t  s_gl_age;
-static __xdata uint8_t  s_gl_vsync;
 static __xdata uint16_t s_gl_uf;
 static __xdata uint16_t s_gl_vtc_lo;
 static __xdata uint16_t s_gl_nom_vtot;
@@ -265,7 +264,6 @@ static __xdata uint16_t s_gl_to_lines_q8;
 static __xdata uint16_t s_gl_out_rd;
 static __xdata uint16_t s_gl_tgt;
 static __xdata uint16_t s_gl_now;
-static __xdata uint16_t s_gl_t_in;
 static __xdata uint16_t s_gl_t_avi;
 static __xdata uint16_t s_gl_p;
 
@@ -946,9 +944,8 @@ static void s_gl_update_params(uint8_t vtc_hi) MS_SAMEBANK
     }
 }
 
-static void s_gl_on_output(uint8_t late) MS_SAMEBANK
+static void s_gl_on_output(void) MS_SAMEBANK
 {
-    uint16_t dt;
     uint16_t p;
     uint16_t arm_vt;
     int16_t e;
@@ -957,8 +954,6 @@ static void s_gl_on_output(uint8_t late) MS_SAMEBANK
 
     if ((fl & S_GL_F_LOCKED) == 0U)
         goto arm_out;
-    if (late != 0U)
-        goto arm_nom;
     p = s_gl_p;
     if (p == 0U || ++s_gl_age > S_GL_MAX_AGE_FRAMES) {
         s_gl_flags = fl & (uint8_t)~S_GL_F_LOCKED;
@@ -966,14 +961,7 @@ static void s_gl_on_output(uint8_t late) MS_SAMEBANK
         arm_vt = s_gl_base_vtot;
         goto do_arm;
     }
-    dt = (uint16_t)(s_gl_now - s_gl_t_in);
-    while (dt >= p)
-        dt -= p;
-    e = (int16_t)dt - (int16_t)s_gl_tgt;
-    if (e < 0)
-        e += (int16_t)p;
-    if (e > (int16_t)(p >> 1))
-        e -= (int16_t)p;
+    e = gl_t1_phase_err(p, s_gl_tgt);
     corr = s_gl_to_lines(e);
     if (s_gl_settle != 0U) {
         s_gl_settle--;
@@ -1024,12 +1012,9 @@ do_arm:
 void video_housekeeping_poll(void)
 {
     uint16_t uf;
-    uint16_t vtc_lo;
     uint16_t d;
-    uint8_t vtc_hi;
     uint8_t late;
-    uint8_t in_ev;
-    uint8_t vs;
+    uint8_t ev;
     uint8_t pm = XBYTE[XRAM_PATH_MODE];
 
     if (video_running == 0U || signal_present == 0U
@@ -1052,19 +1037,14 @@ void video_housekeeping_poll(void)
     }
 
     uf = dwc3_soffn();
-    EA = 0;
-    vtc_lo = (uint16_t)XBYTE[RX_TIM_VCNT] | ((uint16_t)XBYTE[RX_TIM_VCNT + 1U] << 8);
-    vtc_hi = XBYTE[RX_TIM_VCNT + 2U];
-    (void)XBYTE[RX_TIM_VCNT + 3U];
-    EA = 1;
+    ev = gl_poll_rx_edge(s_gl_flags);
 
     if (s_gl_flags == 0U) {
         s_gl_flags = S_GL_F_ACTIVE | S_GL_F_BIG_OK | S_GL_F_FIRST;
         s_gl_settle = 0U;
         s_gl_age = 0U;
         s_gl_uf = uf;
-        s_gl_vtc_lo = (uint16_t)(vtc_lo ^ 1U);
-        s_gl_vsync = XBYTE[XRAM_TELEMETRY_BASE + 0x1CU];
+        s_gl_vtc_lo = (uint16_t)(gl_x_vtc_lo ^ 1U);
         s_gl_nom_vtot = s_gl_base_vtot;
         s_gl_p = 0U;
     }
@@ -1073,18 +1053,7 @@ void video_housekeeping_poll(void)
     s_gl_uf = uf;
     s_gl_now = (uint16_t)(uf << 4);
 
-    in_ev = 0U;
-    EA = 0;
-    (void)XBYTE[RX_IRQ_PKT_STS];
-    if ((XBYTE[RX_IRQ_PKT_STS + 2U] & 0x04U) != 0U) {
-        XBYTE[RX_IRQ_PKT_CLR]      = 0x00U;
-        XBYTE[RX_IRQ_PKT_CLR + 1U] = 0x00U;
-        XBYTE[RX_IRQ_PKT_CLR + 2U] = 0x04U;
-        XBYTE[RX_IRQ_PKT_CLR + 3U] = 0x00U;
-        in_ev = 1U;
-    }
-    EA = 1;
-    if (in_ev != 0U) {
+    if ((ev & 0x01U) != 0U) {
         s_gl_flags |= S_GL_F_AVI_SEEN;
         s_gl_t_avi = s_gl_now;
     } else if ((s_gl_flags & S_GL_F_AVI_SEEN) != 0U
@@ -1092,27 +1061,21 @@ void video_housekeeping_poll(void)
         s_gl_flags &= (uint8_t)~S_GL_F_AVI_SEEN;
     }
 
-    if (vtc_lo != s_gl_vtc_lo) {
-        s_gl_vtc_lo = vtc_lo;
-        s_gl_update_params(vtc_hi);
+    if (gl_x_vtc_lo != s_gl_vtc_lo) {
+        s_gl_vtc_lo = gl_x_vtc_lo;
+        s_gl_update_params(gl_x_vtc_hi);
         if ((s_gl_flags & S_GL_F_AVI_SEEN) == 0U)
-            in_ev = 1U;
+            ev |= 0x01U;
     }
 
-    if (in_ev != 0U && late == 0U) {
-        s_gl_t_in = s_gl_now;
+    if ((ev & 0x01U) != 0U && late == 0U) {
+        gl_t1_read_in();
         s_gl_age = 0U;
         s_gl_flags |= S_GL_F_NEW_IN | S_GL_F_LOCKED;
     }
 
-    vs = XBYTE[XRAM_TELEMETRY_BASE + 0x1CU];
-    if (vs != s_gl_vsync) {
-        s_gl_vsync = vs;
-        EA = 0;
-        frame_count = 0U;
-        EA = 1;
-        s_gl_on_output(late);
-    }
+    if ((ev & 0x02U) != 0U)
+        s_gl_on_output();
 }
 #else
 void video_housekeeping_poll(void)

@@ -1185,25 +1185,25 @@ static const __code struct reg8_op nosig_in_seq[] = {
 #endif
 };
 
-#if !MS_IS_S_SERIES
-static void rx_v2_commit_video(uint8_t cap_active) MS_SAMEBANK
+static void rx_commit_stage(uint8_t frc_mode) MS_SAMEBANK
 {
+    if (video_running != 0U) {
+        frame_rate_apply();
+        return;
+    }
     scaler_window_apply();
+#if !MS_IS_S_SERIES
+    (void)frc_mode;
     out_timing_apply(&out_timing);
-    vehc_range_apply();
-    if (cap_active != 0U)
-        video_capture_resume();
-    else if ((XBYTE[REG_SYS_F004] & 0x01U) != 0U)
-        XBYTE[REG_OTG_STROBE] |= 0x01U;
-}
+#else
+    if (frc_mode != 0U)
+        frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
 #endif
+    vehc_range_apply();
+}
 
 static void rx_enter_nosig(void) MS_SAMEBANK
 {
-#if !MS_IS_S_SERIES
-    uint8_t cap_active = 0U;
-#endif
-
     if (rx_state != RX_ST_NO_SIGNAL)
         tm_sig_loss_cnt++;
     in_predec_4k = 0U;
@@ -1211,7 +1211,7 @@ static void rx_enter_nosig(void) MS_SAMEBANK
 
 #if !MS_IS_S_SERIES
     if (UVC_WANT_STREAM() != 0U)
-        cap_active = video_capture_pause();
+        (void)video_capture_pause();
 #endif
 
     /* Reset input staging registers to non-UHD RGB progressive colorbar defaults. */
@@ -1231,16 +1231,7 @@ static void rx_enter_nosig(void) MS_SAMEBANK
 
     video_reset_in_timing_1080p();
     in_vfreq_x100 = 6000U;
-#if MS_IS_S_SERIES
-    if (video_running != 0U) {
-        frame_rate_apply();
-    } else {
-        scaler_window_apply();
-        vehc_range_apply();
-    }
-#else
-    rx_v2_commit_video(cap_active);
-#endif
+    rx_commit_stage(0U);
 
     rx_reset_state_vars();
 }
@@ -1248,24 +1239,13 @@ static void rx_enter_nosig(void) MS_SAMEBANK
 static void rx_apply_video_stage(void) MS_SAMEBANK
 {
 #if !MS_IS_S_SERIES
-    uint8_t cap_active = video_capture_pause();
+    (void)video_capture_pause();
 #endif
 
     hdmirx_video_config();
     input_colour_format_apply(&rx_info, &meas_timing);
     in_vfreq_x100 = (in_timing.vfreq >= VFREQ_MIN_X100) ? in_timing.vfreq : VFREQ_MIN_X100;
-#if MS_IS_S_SERIES
-    if (video_running != 0U) {
-        frame_rate_apply();
-    } else {
-        scaler_window_apply();
-        frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
-        vehc_range_apply();
-    }
-#else
-    frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
-    rx_v2_commit_video(cap_active);
-#endif
+    rx_commit_stage(1U);
 }
 
 static void rx_enter_clk_settle(uint16_t live_tmds) MS_SAMEBANK

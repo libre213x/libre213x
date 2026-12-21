@@ -3186,8 +3186,8 @@ fn check18_v2_1440p_genlock(
         HostStep::hdmi_wait_cond("avi1_ack", avi_acked.clone(), 100_000),
         HostStep::snapshot("gl_after_avi1"),
         HostStep::set_soffn(160),
-        HostStep::wait(10_000),
-        HostStep::poke_xram_slice(0xF620, vec![0x00]),
+        HostStep::wait(1_000),
+        HostStep::pulse_int1(),
         HostStep::hdmi_wait_cond("otg1_arm", otg_rearmed.clone(), 100_000),
         HostStep::snapshot("gl_big_pull"),
     ];
@@ -3196,16 +3196,16 @@ fn check18_v2_1440p_genlock(
     let frames: [(u16, u16, Option<&str>); 8] = [
         (366, 371, None),
         (633, 638, None),
-        (900, 905, Some("gl_small_track")),
-        (1166, 1171, None),
-        (1433, 1438, None),
-        (1700, 1705, None),
-        (1966, 1971, None),
-        (2233, 2238, Some("gl_end")),
+        (900, 918, Some("gl_small_track")),
+        (1166, 1184, None),
+        (1433, 1451, None),
+        (1700, 1718, None),
+        (1966, 1984, None),
+        (2233, 2251, Some("gl_end")),
     ];
     for (idx, (uf_in, uf_out, snap)) in frames.into_iter().enumerate() {
         script.push(HostStep::set_soffn(uf_in));
-        script.push(HostStep::wait(8_000));
+        script.push(HostStep::wait(10_000));
         script.push(HostStep::pulse_avi());
         script.push(HostStep::hdmi_wait_cond(
             format!("avi_ack_{idx}"),
@@ -3213,8 +3213,8 @@ fn check18_v2_1440p_genlock(
             100_000,
         ));
         script.push(HostStep::set_soffn(uf_out));
-        script.push(HostStep::wait(8_000));
-        script.push(HostStep::poke_xram_slice(0xF620, vec![0x00]));
+        script.push(HostStep::wait(1_000));
+        script.push(HostStep::pulse_int1());
         script.push(HostStep::hdmi_wait_cond(
             format!("otg_arm_{idx}"),
             otg_rearmed.clone(),
@@ -3226,15 +3226,15 @@ fn check18_v2_1440p_genlock(
     }
 
     // DVI fallback: stop AVI past GL_AVI_TIMEOUT_16UF (800 uframes) and toggle 0xE160.
-    script.push(HostStep::set_soffn(3035));
-    script.push(HostStep::wait(8_000));
-    script.push(HostStep::set_soffn(3036));
-    script.push(HostStep::wait(2_000));
+    script.push(HostStep::set_soffn(3055));
+    script.push(HostStep::wait(10_000));
+    script.push(HostStep::set_soffn(3056));
+    script.push(HostStep::wait(10_000));
     script.push(HostStep::poke_xram_slice(0xE160, vec![0x81]));
-    script.push(HostStep::wait(8_000));
-    script.push(HostStep::set_soffn(3041));
-    script.push(HostStep::wait(8_000));
-    script.push(HostStep::poke_xram_slice(0xF620, vec![0x00]));
+    script.push(HostStep::wait(10_000));
+    script.push(HostStep::set_soffn(3074));
+    script.push(HostStep::wait(1_000));
+    script.push(HostStep::pulse_int1());
     script.push(HostStep::hdmi_wait_cond(
         "otg_arm_dvi",
         otg_rearmed,
@@ -3358,6 +3358,132 @@ fn check19_v2_audio_sof_servo(
     Ok(())
 }
 
+fn check20_v2_1080p30_low_latency_genlock(
+    code: &[u8],
+    flash_bytes: &[u8],
+    syms: &BTreeMap<String, u32>,
+    target: &str,
+) -> Result<(), EmuError> {
+    let sig_addr = *syms
+        .get("_signal_present")
+        .ok_or_else(|| EmuError::Assertion("missing _signal_present".into()))?
+        as usize;
+    let rx_st_addr = *syms
+        .get("_rx_state")
+        .ok_or_else(|| EmuError::Assertion("missing _rx_state".into()))?
+        as usize;
+    let is_locked = WaitCond::new(move |c: &C51, _m: &ChipModel| {
+        c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && (c.x[0xF6E9] & 1) == 0
+    });
+    let avi_acked =
+        WaitCond::new(|c: &C51, _m: &ChipModel| (get_le32(&c.x[..], 0xEF80) & (1 << 18)) == 0);
+    let otg_rearmed = WaitCond::new(|c: &C51, _m: &ChipModel| (c.x[0xF620] & 0x01) != 0);
+
+    // Enable low_latency via normal HID SET_REPORT Feature 0x0300 (offset 22) on IF 4.
+    let hid_if: u8 = 4;
+    let set_ll = |name: &str, val: u8| -> Vec<HostStep> {
+        let (setup, data) = hid_set(0x0300, hid_if, &[0xA0, 0x03, 22, val, 0, 0, 0, 0]);
+        vec![
+            HostStep::control_out(format!("{name}_set"), setup, data),
+            HostStep::wait(20_000),
+        ]
+    };
+
+    let mut script = vec![
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        uvc_set_step("c_1080p30", 2, 0, 1, &make_vs_probe(1, 1, 333_333, 0)),
+        HostStep::ep7_in(700_000),
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("l_1080p60", is_locked, 3_000_000),
+    ];
+    script.extend(set_ll("ll1", 1));
+    script.push(HostStep::wait(60_000));
+    script.push(HostStep::snapshot("ll1_1080p30"));
+
+    // Drive INT1 + Timer 1 genlock across a 1-second Timer 1 wraparound.
+    script.push(HostStep::set_otg_stall(true));
+    script.push(HostStep::set_soffn(100));
+    script.push(HostStep::wait(10_000));
+    script.push(HostStep::pulse_avi());
+    script.push(HostStep::hdmi_wait_cond("avi0", avi_acked.clone(), 100_000));
+    script.push(HostStep::set_soffn(180));
+    script.push(HostStep::wait(1_000));
+    script.push(HostStep::pulse_int1());
+    script.push(HostStep::hdmi_wait_cond(
+        "arm0",
+        otg_rearmed.clone(),
+        100_000,
+    ));
+    script.push(HostStep::snapshot("gl_30_pull"));
+
+    // Jump SOFFN +8000 uframes (~1 full second) to cross T1 reload 0xFFFFFFFF -> 0xFE91C9FF.
+    script.push(HostStep::set_soffn(8180));
+    script.push(HostStep::wait(10_000));
+    script.push(HostStep::pulse_avi());
+    script.push(HostStep::hdmi_wait_cond("avi1", avi_acked, 100_000));
+    script.push(HostStep::set_soffn(8185));
+    script.push(HostStep::wait(1_000));
+    script.push(HostStep::pulse_int1());
+    script.push(HostStep::hdmi_wait_cond("arm1", otg_rearmed, 100_000));
+    script.push(HostStep::snapshot("gl_30_wrap"));
+
+    // Disable low_latency live -> must revert to div=6 (F006=5), vtotal=1125, PLL2=180MHz.
+    script.push(HostStep::set_otg_stall(false));
+    script.extend(set_ll("ll0", 0));
+    script.push(HostStep::wait(60_000));
+    script.push(HostStep::snapshot("ll0_1080p30"));
+
+    let mut opts = ProfileOptions::v2(4);
+    opts.cfg.eq_pass_taps_210m = Some((20..=30).collect::<BTreeSet<u8>>());
+    opts.max_insns = Some(25_000_000);
+    let res = run_profile(code, flash_bytes, script, opts)?;
+
+    let s1 = &res.snapshot("ll1_1080p30")?.x[..];
+    ensure!(
+        (s1[0xF58E] & 0x22) == 0x20
+            && (s1[0xF582] & 0x80) == 0x80
+            && s1[0xF006] == 2
+            && s1[0xD123] == 69
+            && r16(s1, 0xF622) == 2200
+            && r16(s1, 0xF624) == 2424,
+        "{target} 1080p60->30 Phase A mismatch: F58E={:02X} F006={} D123={} htot={} vtot={}",
+        s1[0xF58E],
+        s1[0xF006],
+        s1[0xD123],
+        r16(s1, 0xF622),
+        r16(s1, 0xF624)
+    );
+
+    let vt_pull = r16(&res.snapshot("gl_30_pull")?.x[..], 0xF624);
+    let vt_wrap = r16(&res.snapshot("gl_30_wrap")?.x[..], 0xF624);
+    ensure!(
+        (1104..=4095).contains(&vt_pull) && vt_pull != 2424 && (1104..=4095).contains(&vt_wrap),
+        "{target} 1080p30 INT1+T1 genlock invalid VTOTAL: pull={vt_pull} wrap={vt_wrap}"
+    );
+
+    let s0 = &res.snapshot("ll0_1080p30")?.x[..];
+    ensure!(
+        (s0[0xF58E] & 0x22) == 0x22
+            && s0[0xF006] == 5
+            && s0[0xD123] == 0x4A
+            && r16(s0, 0xF622) == 2370
+            && r16(s0, 0xF624) == 1125,
+        "{target} 1080p60->30 ll=0 revert mismatch: F58E={:02X} F006={} D123={} htot={} vtot={}",
+        s0[0xF58E],
+        s0[0xF006],
+        s0[0xD123],
+        r16(s0, 0xF622),
+        r16(s0, 0xF624)
+    );
+
+    println!(
+        "PASS M3 Check 20 ({target} V2 1080p60->30 Phase A + T1 wrap + revert): 2200x2424 F006=2 PLL2=210, pull={vt_pull} wrap={vt_wrap}, ll=0->2370x1125 F006=5 OK"
+    );
+    Ok(())
+}
+
 pub fn run(args: &M3Args) -> Result<(), EmuError> {
     let code = fs::read(&args.raw).map_err(|source| EmuError::IoPath {
         path: args.raw.clone(),
@@ -3392,6 +3518,7 @@ pub fn run(args: &M3Args) -> Result<(), EmuError> {
     check17_native_1440p30(&code, &flash_bytes, &syms, target)?;
     check18_v2_1440p_genlock(&code, &flash_bytes, &syms, target)?;
     check19_v2_audio_sof_servo(&code, &flash_bytes, target)?;
+    check20_v2_1080p30_low_latency_genlock(&code, &flash_bytes, &syms, target)?;
 
     println!("PASS flat emulator suite ({target})");
     Ok(())

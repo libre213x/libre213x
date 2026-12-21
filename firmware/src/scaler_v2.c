@@ -144,6 +144,7 @@ static void scaler_compute_win(void) MS_SAMEBANK
         tot_fps = 60U;
 
     if ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) == 0U) {
+        hi = video_needs_210m();
         /* 2560-wide rule: clean 3:2 horizontal upscale (1280 -> 1920, HSCALE=0x0AAB). */
         if (sc_src_w == 2560U && sc_src_h >= 1080U && sc_disp_w == 1920U && sc_disp_h == 1080U
             && sc_in_vf >= 4900U && sc_fps > 50U) {
@@ -252,14 +253,7 @@ void scaler_window_apply(void)
     sc_fps     = stream_fps;
     scaler_apply_state();
 
-    sb = video_is_hi_res();
-    if (sb == 0U && cfg_live.low_latency != 0U && signal_present != 0U && prog != 0U) {
-        uint16_t d = (in_vfreq_x100 >= out_timing.vfreq)
-                   ? (uint16_t)(in_vfreq_x100 - out_timing.vfreq)
-                   : (uint16_t)(out_timing.vfreq - in_vfreq_x100);
-        if (d <= 150U)
-            sb = 1U;
-    }
+    sb = (video_is_hi_res() != 0U || v2_ll_rate_match() != 0U) ? 1U : 0U;
     pitch = (out_timing.hactive > OTG_WIN_MAX_W)
           ? (uint16_t)(out_timing.hactive >> 1)
           : ((sc_win_h > OTG_WIN_MAX_H) ? (uint16_t)(sc_win_w >> 1) : 960U);
@@ -271,9 +265,12 @@ void scaler_window_apply(void)
 
 static uint16_t compute_htotal_for_div(uint8_t div, uint32_t fps_vtot) MS_SAMEBANK
 {
+    uint32_t r;
+
     if (fps_vtot == 0UL)
         return 0U;
-    return (uint16_t)(480000000UL / ((uint32_t)div * fps_vtot));
+    r = 480000000UL / ((uint32_t)div * fps_vtot);
+    return (r > 65535UL) ? 65535U : (uint16_t)r;
 }
 
 void frame_rate_apply(void)
@@ -299,44 +296,64 @@ void frame_rate_apply(void)
         stream_fps = 30U;
     if (out_timing.vtotal < out_timing.vactive)
         out_timing.vtotal = (uint16_t)(out_timing.vactive + 45U);
+    out_timing.vfreq = (uint16_t)stream_fps * 100U;
 
     if (out_timing.hactive > OTG_WIN_MAX_W) {
         /* Native 2560x1440@30: 120 MHz read clock (0xF006=3), htotal=2636, vtotal=1518. */
         div = 4U;
     } else {
+        uint8_t ll;
         min_ht = (uint16_t)(out_timing.hactive + (out_timing.hoffset << 1));
-        fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
-        d = fps_vtot * (uint32_t)min_ht;
-        d = (d != 0UL) ? (480000000UL / d + 2UL) : 240UL;
-        if (d > 240UL)
-            div = 240U;
-        else if (d < 3UL)
+        ll = (out_timing.vactive <= OTG_WIN_MAX_H && out_timing.htotal > min_ht
+              && v2_ll_rate_match() != 0U) ? 1U : 0U;
+        fps_vtot = (uint32_t)stream_fps
+                 * (uint32_t)((ll != 0U) ? out_timing.htotal : out_timing.vtotal);
+        if (ll != 0U) {
             div = 3U;
-        else
-            div = (uint8_t)d;
-
-        for (;;) {
-            out_timing.htotal = compute_htotal_for_div(div, fps_vtot);
-            if (out_timing.htotal > min_ht)
-                break;
-            if (div == 3U) {
-                min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
-                while (stream_fps > 1U) {
-                    fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
-                    out_timing.htotal = compute_htotal_for_div(3U, fps_vtot);
-                    if (out_timing.htotal > min_ht)
-                        break;
-                    stream_fps--;
-                }
-                break;
+            for (;;) {
+                min_ht = compute_htotal_for_div(div, fps_vtot);
+                if (min_ht <= 4095U)
+                    break;
+                div++;
             }
-            div--;
+            if (min_ht < (uint16_t)(out_timing.vactive + 24U))
+                min_ht = (uint16_t)(out_timing.vactive + 24U);
+            out_timing.vtotal = min_ht;
+        } else {
+            d = fps_vtot * (uint32_t)min_ht;
+            d = (d != 0UL) ? (480000000UL / d + 2UL) : 240UL;
+            if (d > 240UL)
+                div = 240U;
+            else if (d < 3UL)
+                div = 3U;
+            else
+                div = (uint8_t)d;
+
+            for (;;) {
+                out_timing.htotal = compute_htotal_for_div(div, fps_vtot);
+                if (out_timing.htotal > min_ht)
+                    break;
+                if (div == 3U) {
+                    min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
+                    while (stream_fps > 1U) {
+                        fps_vtot = (uint32_t)stream_fps * (uint32_t)out_timing.vtotal;
+                        out_timing.htotal = compute_htotal_for_div(3U, fps_vtot);
+                        if (out_timing.htotal > min_ht)
+                            break;
+                        stream_fps--;
+                    }
+                    out_timing.vfreq = (uint16_t)stream_fps * 100U;
+                    break;
+                }
+                div--;
+            }
         }
     }
 
-    out_timing.vfreq = (uint16_t)stream_fps * 100U;
     pixclk_set_divider(div);
     scaler_window_apply();
     out_timing_apply(&out_timing);
+    if (active != 0U)
+        video_v2_pll2_sync();
     video_v2_path_resume(active);
 }
