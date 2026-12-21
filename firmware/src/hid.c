@@ -137,6 +137,12 @@ static void hid_delay_1ms(void) MS_NONBANKED
     } while (--t != 0U);
 }
 
+static void hid_arm_reenum(void) MS_NONBANKED
+{
+    reenum_pending = 1;
+    XBYTE[XRAM_REENUM_FLAG] = 1U;
+}
+
 static void vendor_read_data(void) MS_NONBANKED
 {
     uint8_t aH = cmd_buf[1];
@@ -181,14 +187,11 @@ static void vendor_read_data(void) MS_NONBANKED
         NOP();
         NOP();
         NOP();
-        if (addr == base) {
-            for (i = 0U; i < 4U; i++)
-                cmd_buf[3U + i] = XBYTE[addr + i];
-        } else {
+        if (addr != base) {
             (void)XBYTE[base];
             cmd_buf[3] = XBYTE[addr];
+            return;
         }
-        return;
     }
 
     for (i = 0U; i < 4U; i++)
@@ -202,8 +205,7 @@ static void vendor_write_data(void) MS_NONBANKED
     /* Stock soft-reenum escape (0xDD 0xFF 0x5A) also exits HID-only mode cleanly. */
     if (cmd_buf[1] == 0xDDU && cmd_buf[2] == 0xFFU && cmd_buf[3] == 0x5AU) {
         hid_only = 0;
-        reenum_pending = 1;
-        XBYTE[XRAM_REENUM_FLAG] = 1U;
+        hid_arm_reenum();
         return;
     }
     if (cmd_buf[1] == 0U)
@@ -439,8 +441,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         }
         if (want != (uint8_t)hid_only) {
             hid_only = want;
-            reenum_pending = 1;
-            XBYTE[XRAM_REENUM_FLAG] = 1U;
+            hid_arm_reenum();
         }
         return;
     }
@@ -502,7 +503,7 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         }
         if (hid_spi_busy() != 0U) {
             if (!erase_pending)
-                dwc.ep0_stall = 1U;
+                goto stall;
             return;
         }
         if (op == HID_OP_READ_FLASH_8) {
@@ -518,10 +519,8 @@ static void vendor_cmd_exec(void) MS_NONBANKED
     case HID_OP_WRITE_FLASH_BRST:
     case HID_OP_ERASE_SECTOR:
     case HID_OP_ERASE_CHIP:
-        if (!recovery_mode) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (!recovery_mode)
+            goto stall;
         if (op == HID_OP_ERASE_DEFER) {
             erase_pending = 1;
             return;
@@ -545,6 +544,11 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         return;
     default:
 #if MS_IS_S_SERIES
+    stall:
+        dwc.ep0_stall = 1U;
+#else
+        return;
+    stall:
         dwc.ep0_stall = 1U;
 #endif
         return;
@@ -737,50 +741,39 @@ static void hid_bulk_out(void) MS_NONBANKED
 #if MS_IS_S_SERIES && MS_DEMO_HOOKS
     if (!recovery_mode) {
 #if MS_DEMO_HID_SDRAM_UPLOAD
-        if (hid_sdram_todo == 0U || setup.wLength < 2U) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (hid_sdram_todo == 0U || setup.wLength < 2U)
+            goto stall;
         if (dwc.ep0_bulk == 2U)
             dma_ofs = DMA_EP0_IN_BUF;
         rem = setup.wLength - 1U;
         if (hid_sdram_todo < rem)
             rem = hid_sdram_todo;
 #else
-        dwc.ep0_stall = 1U;
-        return;
+        goto stall;
 #endif
     } else {
-        if (!hid_bulk_ready()) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (!hid_bulk_ready())
+            goto stall;
         rem = hid_bulk_clamp();
     }
 #elif MS_IS_S_SERIES
     if (!recovery_mode) {
         if (osd_rx_armed == 0U || osd_rx_rem == 0U || osd_sdram_wake_req != 0U
-            || (XBYTE[REG_SYS_F003] & 0x40U) == 0U || setup.wLength < 2U) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+            || (XBYTE[REG_SYS_F003] & 0x40U) == 0U || setup.wLength < 2U)
+            goto stall;
         if (dwc.ep0_bulk == 2U)
             dma_ofs = DMA_EP0_IN_BUF;
         rem = setup.wLength - 1U;
         if (osd_rx_rem < rem)
             rem = osd_rx_rem;
     } else {
-        if (!hid_bulk_ready()) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (!hid_bulk_ready())
+            goto stall;
         rem = hid_bulk_clamp();
     }
 #else
-    if (!recovery_mode || !hid_bulk_ready()) {
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (!recovery_mode || !hid_bulk_ready())
+        goto stall;
     rem = hid_bulk_clamp();
 #endif
 
@@ -788,6 +781,7 @@ static void hid_bulk_out(void) MS_NONBANKED
         dma_read_xdata(dma_ofs, spi_buf, 256U);
         if (skip != 0U) {
             if (spi_buf[0] != setup.wValue_lo) {
+            stall:
                 dwc.ep0_stall = 1U;
                 return;
             }

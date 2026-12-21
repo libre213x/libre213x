@@ -125,15 +125,13 @@ void audio_clk_div_config(uint16_t rate, uint8_t x2)
 {
     static const __code uint8_t pkt_tbl[3]   = { 0x40U, 0x80U, 0x00U };
     static const __code uint8_t burst_tbl[3] = { 0x10U, 0x30U, 0x60U };
-    uint16_t n16;
     uint8_t fifo_sel;
     uint8_t idx;
 
     if (rate < AUDIO_RATE_MIN || rate > AUDIO_RATE_MAX)
         return;
 
-    n16 = (uint16_t)(200000UL / (uint32_t)rate);
-    fifo_sel = (n16 >= 0x80U) ? 6U : ((n16 >= 0x40U) ? 5U : 4U);
+    fifo_sel = (rate <= 1562U) ? 6U : ((rate <= 3125U) ? 5U : 4U);
     idx = (uint8_t)(fifo_sel - 4U);
     if (x2 == 0U && idx < 2U)
         idx++;

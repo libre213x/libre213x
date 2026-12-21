@@ -30,7 +30,6 @@ __xdata struct video_timing in_timing;
 __xdata struct video_timing out_timing;
 __xdata uint16_t in_vfreq_x100;
 __xdata uint8_t in_predec_4k;
-static __xdata uint32_t vid_pclk32;
 static __xdata uint8_t usb_was_asleep;
 
 void copy_timing_code(__xdata struct video_timing *dst,
@@ -60,15 +59,15 @@ void f5ed_f5cf_enable(uint8_t on)
 
 void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK
 {
-    if (cd == 1U) {
-        vid_pclk32 = (uint32_t)in_timing.pixclk << 2;
-        in_timing.pixclk = (uint16_t)(vid_pclk32 / 5UL);
-    } else if (cd == 2U) {
-        vid_pclk32 = (uint32_t)in_timing.pixclk << 1;
-        in_timing.pixclk = (uint16_t)(vid_pclk32 / 3UL);
-    } else if (cd >= 3U) {
-        in_timing.pixclk >>= 1;
-    }
+    uint16_t p = in_timing.pixclk;
+
+    if (cd == 1U)
+        p -= (uint16_t)((p + 4U) / 5U);
+    else if (cd == 2U)
+        p -= (uint16_t)((p + 2U) / 3U);
+    else if (cd >= 3U)
+        p >>= 1;
+    in_timing.pixclk = p;
 }
 
 uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms) MS_SAMEBANK
@@ -356,6 +355,12 @@ uint8_t video_cap_pat_hw(void) MS_SAMEBANK
 }
 #endif
 
+static void video_stop_now(void) MS_SAMEBANK
+{
+    video_running = 0U;
+    video_path_stop();
+}
+
 void stream_state_sync(void)
 {
     uint8_t want;
@@ -376,10 +381,8 @@ void stream_state_sync(void)
         if (usb_was_asleep == 0U) {
             usb_was_asleep = 1U;
             audio_mute_update();
-            if (video_running != 0U) {
-                video_running = 0U;
-                video_path_stop();
-            }
+            if (video_running != 0U)
+                video_stop_now();
         }
         return;
     }
@@ -468,8 +471,7 @@ void stream_state_sync(void)
 
 #if MS_IS_S_SERIES
     if ((vrun != 0U || stop_pend != 0U) && (live == 0U || want == 0U)) {
-        video_running = 0U;
-        video_path_stop();
+        video_stop_now();
         return;
     }
     if (vrun == 0U && live != 0U && want != 0U) {
@@ -501,8 +503,7 @@ void stream_state_sync(void)
         }
 #else
     if (video_running != 0U && (live == 0U || want == 0U)) {
-        video_running = 0U;
-        video_path_stop();
+        video_stop_now();
         return;
     }
     if (video_running == 0U && live != 0U && want != 0U) {
@@ -543,19 +544,17 @@ void stream_state_sync(void)
 #endif
             video_restart_finish(saved_st);
         } else {
-            video_running = 0U;
-            video_path_stop();
+            video_stop_now();
         }
         return;
     }
 #if MS_IS_S_SERIES
-    if (dirty != 0U && vrun != 0U && live != 0U && want != 0U) {
+    if (dirty != 0U && vrun != 0U)
+        video_stop_now();
 #else
-    if (dirty != 0U && video_running != 0U && live != 0U && want != 0U) {
+    if (dirty != 0U && video_running != 0U)
+        video_stop_now();
 #endif
-        video_running = 0U;
-        video_path_stop();
-    }
 }
 
 /* Main-loop config consumer body (BANK0): applies snapshot claimed under EA=0 in cfg.c. */
@@ -586,9 +585,6 @@ void cfg_apply_claimed(void)
         }
     }
 
-    if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC))
-        pu_snap_read();
-
     if (dirty & CFG_DIRTY_RAW_BYPASS) {
         raw_bypass_mode = cfg_live.raw_bypass_mode;
         hdmi_rx_reapply_raw_bypass();
@@ -598,6 +594,7 @@ void cfg_apply_claimed(void)
 
     if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
+        pu_snap_read();
         if (apply_mask != 0U)
             vehc_apply_pu(apply_mask, pu_snap);
     }

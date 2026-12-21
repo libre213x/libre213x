@@ -90,15 +90,9 @@ static const __code struct reg8_op fracpll_on_tail_seq[] = {
     REG8_SET(REG_FRACPLL_CTL1, 0x02U),
 };
 
-static void fracpll_enable(uint8_t on) MS_SAMEBANK
+static void fracpll_off(void) MS_SAMEBANK
 {
-    if (on != 0U) {
-        XBYTE[REG_FRACPLL_CTL] &= (uint8_t)~0x07U;
-        delay_units(10U);
-        reg_apply_seq(fracpll_on_tail_seq, REG_SEQ_LEN(fracpll_on_tail_seq));
-    } else {
-        reg_apply_seq(fracpll_off_seq, REG_SEQ_LEN(fracpll_off_seq));
-    }
+    reg_apply_seq(fracpll_off_seq, REG_SEQ_LEN(fracpll_off_seq));
 }
 
 static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
@@ -124,7 +118,7 @@ static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
     frac = ((uint32_t)rem << 20) / PIXCLK_REF_10K;
 
     XBYTE[REG_FRACPLL_CTL1] &= (uint8_t)~0x40U;
-    fracpll_enable(0U);
+    fracpll_off();
 
     XBYTE[REG_FRACPLL_NINT] = nint;
     reg_write_le24(REG_FRACPLL_FRAC, frac);
@@ -139,7 +133,9 @@ static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
 
     XBYTE[REG_FRACPLL_POSTDIV_SEL] = sel;
     XBYTE[REG_FRACPLL_CTL15] = 0x00U;
-    fracpll_enable(1U);
+    XBYTE[REG_FRACPLL_CTL] &= (uint8_t)~0x07U;
+    delay_units(10U);
+    reg_apply_seq(fracpll_on_tail_seq, REG_SEQ_LEN(fracpll_on_tail_seq));
     XBYTE[REG_FRACPLL_CTL16] = 0x01U;
 }
 
@@ -317,7 +313,6 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
     uint8_t pixel_mux = CAPTURE_MUX_NORMAL;
     uint8_t format_a = 0U;
     uint8_t format_b = IN_FMT_B_BASE;
-    uint8_t cctl;
     uint8_t i;
 
     xcopy((volatile __xdata uint8_t *)&in_timing,
@@ -326,12 +321,10 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
 
     XBYTE[REG_IN_PIXEL_REP] = (XBYTE[REG_IN_PIXEL_REP] & 0x0FU)
                             | (uint8_t)(info->clk_rpt << 4);
-    cctl = XBYTE[REG_IN_COLOUR_CTRL];
     if (cs != HDMI_RGB)
-        cctl |= IN_COLOUR_YCBCR;
+        XBYTE[REG_IN_COLOUR_CTRL] |= IN_COLOUR_YCBCR;
     else
-        cctl &= (uint8_t)~IN_COLOUR_YCBCR;
-    XBYTE[REG_IN_COLOUR_CTRL] = cctl;
+        XBYTE[REG_IN_COLOUR_CTRL] &= (uint8_t)~IN_COLOUR_YCBCR;
 
     /* Transparent raw 4:2:2 capture mode (hsdaoh): bypass CSC and pre-decimation. */
     if ((raw_bypass_mode & (RAW_BYPASS_VEHC_BIT | RAW_BYPASS_422_BIT))
@@ -341,7 +334,7 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
         return;
     }
 
-    cctl &= (uint8_t)~IN_COLOUR_LINE_X2;
+    XBYTE[REG_IN_COLOUR_CTRL] &= (uint8_t)~IN_COLOUR_LINE_X2;
     XBYTE[REG_IN_WIN_CTRL]    &= (uint8_t)~IN_WIN_CUSTOM;
 
     if (in_timing.vactive == 2160U || cs == HDMI_YUV420) {
@@ -357,7 +350,7 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
 
         if ((uint16_t)(in_timing.hactive - 1910U) <= 20U
             || cs == HDMI_YUV420) {
-            cctl |= IN_COLOUR_LINE_X2;
+            XBYTE[REG_IN_COLOUR_CTRL] |= IN_COLOUR_LINE_X2;
             pixel_mux = CAPTURE_MUX_LINE_X2;
             if (in_timing.hactive <= 4096U && in_timing.htotal <= 8192U) {
                 f = &in_timing.htotal;
@@ -393,7 +386,6 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
         in_timing.pixclk >>= 1;
     } else {
         in_predec_4k = 0U;
-        pixel_mux = CAPTURE_MUX_NORMAL;
         if (cs == HDMI_YCBCR444)
             format_b |= CSC_YCBCR444;
         else if (cs == HDMI_YCBCR422)
@@ -401,21 +393,18 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
         else if (cs != HDMI_RGB)
             format_b |= CSC_BYPASS;
     }
-    XBYTE[REG_IN_COLOUR_CTRL] = cctl;
 
     if (cs == HDMI_RGB) {
         uint8_t lim = cfg_live.rgb_limit;
-        if (lim == 2U) {
+        if (lim == 2U
+            || (lim == 0U
+                && ((info->avi_q_yq & 0x03U) == 2U || info->hdmi_flag == 0U
+                    || ((info->avi_q_yq & 0x03U) == 0U
+                        && (info->vic == 1U
+                            || (info->vic == 0U
+                                && !(info->video_format == 1U
+                                     && (uint8_t)(info->hdmi_vic - 1U) < 4U)))))))
             format_b |= IN_FMT_B_FULL_RGB;
-        } else if (lim == 0U) {
-            uint8_t q = info->avi_q_yq & 0x03U;
-            uint8_t vic = info->vic;
-            uint8_t hdmi_4k = (info->video_format == 1U
-                               && (uint8_t)(info->hdmi_vic - 1U) < 4U) ? 1U : 0U;
-            if (q == 2U || info->hdmi_flag == 0U
-                || (q == 0U && (vic == 1U || (vic == 0U && hdmi_4k == 0U))))
-                format_b |= IN_FMT_B_FULL_RGB;
-        }
     }
 
     /* Restore bit 4 (0x10) when leaving transparent raw 4:2:2 mode. */
@@ -567,7 +556,7 @@ static void vid_v2_plls_off(void) MS_SAMEBANK
 {
     f5ed_f5cf_enable(0U);
     pll2_power_off();
-    fracpll_enable(0U);
+    fracpll_off();
 }
 
 void video_hw_post_rx_init(void) MS_SAMEBANK

@@ -242,6 +242,14 @@ void dwc3_ep_set_halt(uint8_t ep, uint8_t halt) MS_NONBANKED
     }
 }
 
+static void dwc3_video_in_arm(void) MS_NONBANKED
+{
+    if (uvc_want_stream() != 0U) {
+        dwc3_trb(DMA_EP7_TRB, 0U, 0U, 0U);
+        dwc3_ep_start_trb(DWC3_EP_VIDEO_IN, DMA_EP7_TRB);
+    }
+}
+
 void dwc3_video_in_enable(void) MS_NONBANKED
 {
     uint32_t par0;
@@ -255,8 +263,7 @@ void dwc3_video_in_enable(void) MS_NONBANKED
         dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
         if (uvc_want_stream() != 0U) {
             dwc3_link_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB);
-            dwc3_trb(DMA_EP7_TRB, 0U, 0U, 0U);
-            dwc3_ep_start_trb(DWC3_EP_VIDEO_IN, DMA_EP7_TRB);
+            dwc3_video_in_arm();
         }
         return;
     }
@@ -281,11 +288,8 @@ void dwc3_video_in_enable(void) MS_NONBANKED
 
     dwc3_dalepena_mask(1U << DWC3_EP_VIDEO_IN, 1U);
     dwc3_link_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB);
-    if (uvc_want_stream() != 0U) {
-        /* Issue initial zero-TRB0 (HWO=0) STARTTRANSFER to acquire resource_index. */
-        dwc3_trb(DMA_EP7_TRB, 0U, 0U, 0U);
-        dwc3_ep_start_trb(DWC3_EP_VIDEO_IN, DMA_EP7_TRB);
-    }
+    /* Issue initial zero-TRB0 (HWO=0) STARTTRANSFER to acquire resource_index. */
+    dwc3_video_in_arm();
 }
 
 void dwc3_video_in_disable(void) MS_NONBANKED
@@ -710,6 +714,17 @@ static void dwc3_ep0_start_status(uint8_t ep) MS_NONBANKED
     dwc3_ep0_start_trans(ep);
 }
 
+static void dwc3_ep0_clr_flags(void) MS_NONBANKED
+{
+    dwc.ep0_stall = 0U;
+    dwc.ep0_bulk = 0U;
+#if MS_IS_S_SERIES
+    dwc.ep0_had_data_stage = 0U;
+#endif
+    dwc.ep0_zlp = 0U;
+    dwc.ep0_status_nrdy = 0U;
+}
+
 static void dwc3_ep0_interrupt(uint8_t ep, uint8_t kind, uint8_t status, uint8_t cmd_op) MS_NONBANKED
 {
     if (kind == DWC3_DEPEVT_XFERCOMPLETE) {
@@ -717,13 +732,7 @@ static void dwc3_ep0_interrupt(uint8_t ep, uint8_t kind, uint8_t status, uint8_t
         if (dwc.ep0state == EP0_SETUP_PHASE) {
             uint16_t host_wlen;
 
-#if MS_IS_S_SERIES
-            dwc.ep0_had_data_stage = 0U;
-#endif
-            dwc.ep0_stall = 0U;
-            dwc.ep0_bulk = 0U;
-            dwc.ep0_zlp = 0U;
-            dwc.ep0_status_nrdy = 0U;
+            dwc3_ep0_clr_flags();
             dwc3_ep0_fetch_setup();
             host_wlen = setup.wLength;
             if (host_wlen == 0U) {
@@ -833,7 +842,6 @@ static void dwc3_on_disconnect(void) MS_NONBANKED
 
 static void dwc3_handle_devt(uint8_t type) MS_NONBANKED
 {
-    uint32_t reg;
     uint8_t i;
     uint8_t spd;
     uint16_t mps;
@@ -855,17 +863,9 @@ static void dwc3_handle_devt(uint8_t type) MS_NONBANKED
         dwc.test_mode = 0U;
         dwc.three_stage = 0U;
         dwc.expect_in = 0U;
-        dwc.ep0_stall = 0U;
-        dwc.ep0_bulk = 0U;
-#if MS_IS_S_SERIES
-        dwc.ep0_had_data_stage = 0U;
-#endif
-        dwc.ep0_zlp = 0U;
-        dwc.ep0_status_nrdy = 0U;
+        dwc3_ep0_clr_flags();
 
-        reg = dwc3_read32(DWC3_DCFG);
-        reg &= ~(0x7FUL << 3);
-        dwc3_write32(DWC3_DCFG, reg);
+        dwc3_write32(DWC3_DCFG, dwc3_read32(DWC3_DCFG) & ~(0x7FUL << 3));
 
         /* Re-arm Control-Setup TRB if reset interrupted an in-flight EP0 transfer. */
         if (dwc.ep0state != EP0_SETUP_PHASE
@@ -881,14 +881,13 @@ static void dwc3_handle_devt(uint8_t type) MS_NONBANKED
             }
             if (ended != 0U)
                 dwc3_delay_100us();
-            dwc.eps[0].flags &= (uint8_t)~(DWC3_EP_TRANSFER_STARTED | DWC3_EP_STALL);
-            dwc.eps[1].flags &= (uint8_t)~(DWC3_EP_TRANSFER_STARTED | DWC3_EP_STALL);
+            dwc.eps[0].flags &= (uint8_t)~DWC3_EP_TRANSFER_STARTED;
+            dwc.eps[1].flags &= (uint8_t)~DWC3_EP_TRANSFER_STARTED;
             dwc.ep0state = EP0_SETUP_PHASE;
             dwc3_ep0_out_start();
-        } else {
-            dwc.eps[0].flags &= (uint8_t)~DWC3_EP_STALL;
-            dwc.eps[1].flags &= (uint8_t)~DWC3_EP_STALL;
         }
+        dwc.eps[0].flags &= (uint8_t)~DWC3_EP_STALL;
+        dwc.eps[1].flags &= (uint8_t)~DWC3_EP_STALL;
     } else if (type == DWC3_DEVT_CONNECTDONE) {
         spd = (uint8_t)(dwc3_read32(DWC3_DSTS) & 7UL);
         if (spd == 0U)

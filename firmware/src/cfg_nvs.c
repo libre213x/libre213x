@@ -345,6 +345,11 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
     EA = saved_ea;
 }
 
+static void nvs_copy_seq(__xdata uint8_t *dst) MS_SAMEBANK
+{
+    xcopy(dst, &nvs_buf[4], 4U);
+}
+
 static void nvs_scan_sector(uint8_t sec) MS_SAMEBANK
 {
     uint8_t slot;
@@ -365,20 +370,20 @@ static void nvs_scan_sector(uint8_t sec) MS_SAMEBANK
         kind = nvs_record_kind();
         if (kind == 1U) {
             nvs_pol_found = 1U;
-            xcopy(nvs_pol_seq, &nvs_buf[4], 4U);
+            nvs_copy_seq(nvs_pol_seq);
             xcopy(nvs_tmp_buf, nvs_buf, NVS_SLOT_SIZE);
         }
 #if MS_TX_CTRL_CAPABLE
         else if (kind == 2U) {
             nvs_tx_saved = 1U;
-            xcopy(nvs_tx_seq, &nvs_buf[4], 4U);
+            nvs_copy_seq(nvs_tx_seq);
             xcopy(nvs_tx_buf, &nvs_buf[8], TX_CTRL_NVS_LEN);
         }
 #endif
         if (kind != 0U && nvs_seq_gt(nvs_cur_seq) != 0U) {
             nvs_active_sec = sec;
             nvs_active_slot = slot;
-            xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+            nvs_copy_seq(nvs_cur_seq);
         }
         spi_alo += NVS_SLOT_SIZE;
     }
@@ -529,7 +534,7 @@ static uint8_t nvs_commit_slot(uint8_t sec, uint8_t slot) MS_SAMEBANK
         return 1U;
     nvs_active_sec = sec;
     nvs_active_slot = slot;
-    xcopy(nvs_cur_seq, &nvs_buf[4], 4U);
+    nvs_copy_seq(nvs_cur_seq);
     return 0U;
 }
 
@@ -547,7 +552,7 @@ static uint8_t nvs_do_save(void) MS_SAMEBANK
 
     if ((uint8_t)(nvs_cur_seq[1] & nvs_cur_seq[2] & nvs_cur_seq[3]) == 0xFFU
         && nvs_cur_seq[0] >= 0xFDU)
-        return NVS_ERR_SPI_FAIL;
+        goto err_fail;
 
     nvs_encode_record();
 
@@ -563,12 +568,12 @@ static uint8_t nvs_do_save(void) MS_SAMEBANK
 
     /* Step A: ensure target sector is clean while old_sec (if any) remains valid. */
     if (nvs_next_slot[target_sec] != 0U && nvs_erase_sec(target_sec) != 0U)
-        return NVS_ERR_SPI_FAIL;
+        goto err_fail;
 
 write_slot:
     /* Step B: advance next_slot before read-back verify so dirty slots are never reused. */
     if (nvs_commit_slot(target_sec, target_slot) != 0U)
-        return NVS_ERR_SPI_FAIL;
+        goto err_fail;
 #if MS_AUDIO_MIXER_CAPABLE
     nvs_mixer_saved = 1U;
 #endif
@@ -578,16 +583,18 @@ write_slot:
     if (need_tx != 0U) {
         nvs_encode_tx_record();
         if (nvs_commit_slot(target_sec, (uint8_t)(target_slot + 1U)) != 0U)
-            return NVS_ERR_SPI_FAIL;
+            goto err_fail;
         nvs_tx_saved = 1U;
     }
 #endif
 
     /* Step C: erase previous sector only after alternate sector slots are verified on flash. */
     if (old_sec <= 1U && nvs_erase_sec(old_sec) != 0U)
-        return NVS_ERR_SPI_FAIL;
+        goto err_fail;
 
     return NVS_ERR_OK;
+err_fail:
+    return NVS_ERR_SPI_FAIL;
 }
 
 static uint8_t nvs_do_reset(void) MS_SAMEBANK

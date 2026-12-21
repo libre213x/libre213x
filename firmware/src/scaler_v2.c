@@ -107,36 +107,30 @@ static void scaler_compute_aspect(void) MS_SAMEBANK
     }
 }
 
+static uint32_t sc_mul_u16(uint16_t a, uint16_t b) MS_SAMEBANK
+{
+    return (uint32_t)a * (uint32_t)b;
+}
+
 static void scaler_compute_win(void) MS_SAMEBANK
 {
     uint16_t tot_fps;
-    uint16_t max_w;
-    uint16_t max_h;
-    uint16_t wr_lim;
-    uint32_t budget;
+    uint16_t cap;
     uint8_t hi;
 
     if (sc_fps == 0U) sc_fps = 30U;
 
     hi = video_is_hi_res();
-    if (hi != 0U) {
-        max_w = OTG_WIN_HI_MAX_W;
-        max_h = OTG_WIN_HI_MAX_H;
-        wr_lim = 25000U;
-        budget = PIXEL_BUDGET_210M;
-    } else {
-        max_w = OTG_WIN_MAX_W;
-        max_h = 1200U;
-        wr_lim = 17000U;
-        budget = PIXEL_BUDGET;
-    }
 
+    cap = hi ? OTG_WIN_HI_MAX_W : OTG_WIN_MAX_W;
     sc_win_w = (sc_src_w < sc_disp_w) ? sc_src_w : sc_disp_w;
-    if (sc_win_w > max_w)
-        sc_win_w = max_w;
+    if (sc_win_w > cap)
+        sc_win_w = cap;
+
+    cap = hi ? OTG_WIN_HI_MAX_H : 1200U;
     sc_win_h = (sc_src_h < sc_disp_h) ? sc_src_h : sc_disp_h;
-    if (sc_win_h > max_h)
-        sc_win_h = max_h;
+    if (sc_win_h > cap)
+        sc_win_h = cap;
     if (hi == 0U
         && ((uint16_t)(uint8_t)(sc_win_w >> 3) * (uint8_t)(sc_win_h >> 3)) > 32768U)
         sc_win_h = OTG_WIN_MAX_H;
@@ -154,23 +148,16 @@ static void scaler_compute_win(void) MS_SAMEBANK
         if (sc_src_w == 2560U && sc_src_h >= 1080U && sc_disp_w == 1920U && sc_disp_h == 1080U
             && sc_in_vf >= 4900U && sc_fps > 50U) {
             sc_win_w = 1280U;
-        } else {
-            uint8_t wr_over = 0U;
-            uint8_t bw_over;
-
-            if (sc_predec == 0U && sc_src_w != 0U
-                && ((uint32_t)sc_in_pclk * (uint32_t)sc_win_w)
-                   >= ((uint32_t)(wr_lim + 1U) * (uint32_t)sc_src_w))
-                wr_over = 1U;
-            bw_over = (budget < ((uint32_t)sc_win_w * (uint32_t)sc_win_h
-                                  * (uint32_t)tot_fps)) ? 1U : 0U;
-            if (bw_over != 0U || wr_over != 0U) {
-                if (bw_over == 0U && sc_src_w >= 2560U
-                    && sc_disp_w == 1920U && sc_win_w > 1280U)
-                    sc_win_w = 1280U;
-                else
-                    sc_win_w >>= 1;
-            }
+        } else if ((hi ? PIXEL_BUDGET_210M : PIXEL_BUDGET)
+                   < (sc_mul_u16(sc_win_w, sc_win_h) * (uint32_t)tot_fps)) {
+            sc_win_w >>= 1;
+        } else if (sc_predec == 0U && sc_src_w != 0U
+                   && sc_mul_u16(sc_in_pclk, sc_win_w)
+                      >= sc_mul_u16(hi ? 25001U : 17001U, sc_src_w)) {
+            if (sc_src_w >= 2560U && sc_disp_w == 1920U && sc_win_w > 1280U)
+                sc_win_w = 1280U;
+            else
+                sc_win_w >>= 1;
         }
     }
 
