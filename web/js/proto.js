@@ -604,11 +604,12 @@ export const CFG_KEYS = Object.freeze([
     label: 'Aspect Ratio Scaling',
     kind: 'enum',
     min: 0,
-    max: 1,
+    max: 2,
     capRequired: 'aspectMode',
     options: [
       { value: 0, name: 'stretch', label: 'Stretch' },
       { value: 1, name: 'aspect', label: 'Preserve Aspect' },
+      { value: 2, name: 'native', label: 'Native (1:1, top-left)' },
     ],
   },
   {

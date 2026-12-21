@@ -2286,11 +2286,11 @@ mod tests {
             validate_xfer8_report(&deint_req, 0x345F, 0x2133, Framing::NumberedReport1).unwrap();
         }
         assert_eq!(
-            cfg_set_key_req(Framing::UnnumberedReport0, 19, 2),
+            cfg_set_key_req(Framing::UnnumberedReport0, 19, 3),
             Err(ProtoError::InvalidOpenCfgValue {
                 key: "aspect_mode",
-                value: 2,
-                expected: "0 (stretch) or 1 (aspect)",
+                value: 3,
+                expected: "0 (stretch), 1 (aspect) or 2 (native)",
             })
         );
         assert_eq!(

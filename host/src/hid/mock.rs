@@ -1130,7 +1130,7 @@ impl Transport for MockTransport {
                         if cfg.recovery {
                             p[7] = 4; // recovery
                         } else if (key_id == 5 && val == 1 && (cfg.cap_flags & CAP_SPDIF_OUT) == 0)
-                            || (key_id == 19 && val == 1 && (cfg.cap_flags & CAP_ASPECT_MODE) == 0)
+                            || (key_id == 19 && val != 0 && (cfg.cap_flags & CAP_ASPECT_MODE) == 0)
                         {
                             p[7] = 3; // unsupported
                         } else {

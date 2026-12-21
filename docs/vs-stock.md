@@ -78,7 +78,7 @@ Legacy resolutions, non-16:9 sources, and interlaced signals suffer from mode-sw
 | Issue | Stock Firmware Behavior | `libre213x` Fix |
 |---|---|---|
 | **SD and BIOS modes** (`240p`, `480p`, `576p`, `720x400@70`) | Several stock MS2130/MS2131 builds show a black screen on SD inputs (leaving video mute bit `0xF6E9[0]` set after a mode change or failing to reconfigure the scaler) and omit `720x400@70` VGA text timing from the fallback EDID for KVM/BIOS use | Includes `720x400@70` and `1440p30` in the fallback EDID and unmutes/rescales cleanly on every mode change |
-| **Aspect stretching** | Stretches non-16:9 sources unconditionally | Adds hardware aspect-ratio preservation (`aspect_mode`) on V2 (also exposed via UVC PU) |
+| **Aspect stretching** | Stretches non-16:9 sources unconditionally | Adds hardware aspect-ratio preservation and a no-scaling 1:1 mode (`aspect_mode`) on V2 (also exposed via UVC PU) |
 | **Forced deinterlacing** | No way to disable hardware deinterlacing for retro or broadcast interlaced inputs | Exposes a live/persistent `deinterlace` (`auto`/`bypass`) toggle on all targets |
 
 ## 5. USB / UVC Descriptor Bugs (Windows 11 Code 10 and Impossible Modes)

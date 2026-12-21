@@ -156,8 +156,9 @@ Valid keys and values:
   pu_hue           0..=100   Picture hue default (neutral: 50)
   pu_saturation    0..=100   Picture saturation default (neutral: 50)
   pu_def           B,C,H,S   Set all four picture defaults at once (each 0..=100)
-  aspect_mode      stretch | aspect
-                     Scaling mode: stretch to fill or preserve ratio (non-S chips only)
+  aspect_mode      stretch | aspect | native
+                     Scaling mode: stretch to fill, preserve ratio, or no scaling with the
+                     source 1:1 in the top-left corner (non-S chips only)
   deinterlace      auto | bypass
                      Interlaced HDMI handling: hardware deinterlacer or raw pass-through
   rgb_limit        auto | off | on
