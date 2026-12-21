@@ -1204,14 +1204,16 @@ uint8_t dwc3_init(void)
 
     dwc3_ep0_out_start();
     dwc3_write32(DWC3_DEVTEN, DWC3_DEVTEN_MASK);
+
+    dwc3_rmw32(DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP);
+    dwc3_wait_halt(0U);
+
+    /* Enable GUSB3PIPECTL SUSPHY only after RUN_STOP unhalts the core. */
 #if MS_IS_S_SERIES
     dwc3_rmw32(DWC3_GUSB3PIPECTL0, 0UL, 0x01000000UL);
 #else
     dwc3_rmw32(DWC3_GUSB3PIPECTL0, 0UL, 0x01020000UL);
 #endif
-
-    dwc3_rmw32(DWC3_DCTL, DWC3_DCTL_KEEP_CONNECT, DWC3_DCTL_RUN_STOP);
-    dwc3_wait_halt(0U);
 
     reg_apply_seq(dwc3_v2_tail_seq, REG_SEQ_LEN(dwc3_v2_tail_seq));
 

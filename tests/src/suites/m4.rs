@@ -1364,7 +1364,32 @@ fn stress_s_hid_concurrency(
             res.isr_banked_hits
         )));
     }
-    if !res.model.p2_writes_post_ea1.is_empty() {
+    if target == "ms2131" {
+        let bad_p2: Vec<_> = res
+            .model
+            .p2_writes_post_ea1
+            .iter()
+            .copied()
+            .filter(|&(_, _, v)| (v & 0x3E) != 0x3E)
+            .collect();
+        if !bad_p2.is_empty() {
+            return Err(EmuError::Assertion(format!(
+                "{target} post-boot non-LED P2 writes: {:?}",
+                &bad_p2[..bad_p2.len().min(8)]
+            )));
+        }
+        let saw_led_on = res
+            .model
+            .p2_writes_post_ea1
+            .iter()
+            .any(|&(_, _, v)| (v & 0x81) == 0x00);
+        if !saw_led_on {
+            return Err(EmuError::Assertion(format!(
+                "{target} expected HDMI IN (P2.7) and USB stream (P2.0) LEDs active-low: {:?}",
+                res.model.p2_writes_post_ea1
+            )));
+        }
+    } else if !res.model.p2_writes_post_ea1.is_empty() {
         return Err(EmuError::Assertion(format!(
             "{target} post-boot P2 writes: {:?}",
             &res.model.p2_writes_post_ea1[..res.model.p2_writes_post_ea1.len().min(8)]

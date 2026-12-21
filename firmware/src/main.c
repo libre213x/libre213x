@@ -16,6 +16,7 @@
 #include "video.h"
 #include "hdmi_rx.h"
 #if MS_HAS_HDMI_TX
+#include "reg_hdmi_tx.h"
 #include "hdmi_tx.h"
 #endif
 #include "nosig_overlay.h"
@@ -299,6 +300,26 @@ void main(void)
 #endif
 #if MS_HAS_EXT_CODEC
                 audio_codec_poll();
+#endif
+#if !MS_IS_S_SERIES && MS_HAS_HDMI_TX
+                {
+                    /* Active-low MS2131 status LEDs: P2.7 HDMI IN, P2.6 HDMI OUT, P2.0 USB.
+                     * Write individual P2 bits only on state transitions. */
+                    static __xdata uint8_t led_prev = 0xC1U;
+                    uint8_t led = (uint8_t)(((signal_present == 0U) ? 0x80U : 0x00U)
+                                | (((XBYTE[REG_TX_STATUS] & 0x01U) == 0U) ? 0x40U : 0x00U)
+                                | ((video_running == 0U) ? 0x01U : 0x00U));
+                    uint8_t diff = led ^ led_prev;
+                    if (diff != 0U) {
+                        led_prev = led;
+                        if ((diff & 0x80U) != 0U)
+                            P2_7 = (led & 0x80U) ? 1 : 0;
+                        if ((diff & 0x40U) != 0U)
+                            P2_6 = (led & 0x40U) ? 1 : 0;
+                        if ((diff & 0x01U) != 0U)
+                            P2_0 = (led & 0x01U) ? 1 : 0;
+                    }
+                }
 #endif
             }
             stream_state_sync();

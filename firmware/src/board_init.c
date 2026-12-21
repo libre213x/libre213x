@@ -132,8 +132,16 @@ void board_init_gpio_strap(void)
     P3_CFG |= 0x02U;
     P3_1 = 1;
     P2_1 = 1;
+#if !MS_IS_S_SERIES && MS_HAS_HDMI_TX
+    /* MS2131 active-low status LEDs: P2.6 HDMI OUT, P2.7 HDMI IN (P3.6/P3.7=0 output). */
+    P2_6 = 1;
+    P2_7 = 1;
+    P3_6 = 0;
+    P3_7 = 0;
+#else
     P3_6 = 1;
     P3_7 = 1;
+#endif
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
     /* Pull-up/input init paired with P0.6 mic jack detect on MS2131S. */
     P1_6 = 1;
