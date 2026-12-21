@@ -52,14 +52,17 @@ static void audio_s_rate_set(uint32_t rate_hz) MS_SAMEBANK
     uint8_t r1 = 0x71U;
     uint8_t r2 = 0x02U;
 
-    if (rate_hz == 96000UL) {
-        mode = AUD_RATE_96K;
-        r0 = 0x80U;
-    } else if (rate_hz == 192000UL) {
+    if (rate_hz == 192000UL) {
         mode = AUD_RATE_192K;
         r0 = 0xFFU;
         r1 = 0x6FU;
         XBYTE[REG_AUD_PLL_F00A] |= 0x02U;
+    } else {
+        XBYTE[REG_AUD_PLL_F00A] &= (uint8_t)~0x02U;
+        if (rate_hz == 96000UL) {
+            mode = AUD_RATE_96K;
+            r0 = 0x80U;
+        }
     }
 
     if (mode == aclk_rate_mode)
@@ -221,10 +224,6 @@ void audio_hw_init(void) MS_SAMEBANK
     /* MUX4 = 2 (HDMI RX direct to USB IN), MUX5 = 0 (HDMI RX), HD TX = 2 (HDMI RX). */
     XBYTE[REG_AUD_MIX_D28E]   = 0x22U;
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;
-#if MS_SPDIF_CAPABLE
-    if (cfg_live.spdif_out_mode != 0U)
-        audio_spdif_i2s_apply(IEC958_FS_48000);
-#endif
 #endif
 #if MS_TX_CTRL_CAPABLE && MS_TX_AUD_SRC_CAPABLE
     if (tx_ctrl.aud_src != TX_AUD_SRC_HDMI)

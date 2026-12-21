@@ -38,7 +38,6 @@
 #define CAPTURE_MUX_UHD         0x70U
 
 static __xdata uint16_t pixel_clk_rate;
-static __xdata struct video_timing otg_t;
 static __xdata uint16_t otg_win[6];
 static __xdata uint8_t sdram_tap_cache[2];
 static __xdata uint8_t sdram_tap_valid;
@@ -78,20 +77,11 @@ static __xdata uint16_t gl_p;
 static __xdata uint16_t gl_to_lines_q8;
 static __xdata uint16_t gl_out_rd;
 
-static const __code struct reg8_op fracpll_off_seq[] = {
-    REG8_SET(REG_FRACPLL_CTL, 0x07U),
-    REG8_CLR(REG_CLK_GATE, 0x01U),
-    REG8_CLR(REG_FRACPLL_CTL1, 0x02U),
-};
-
-static const __code struct reg8_op fracpll_on_tail_seq[] = {
-    REG8_SET(REG_CLK_GATE, 0x01U),
-    REG8_SET(REG_FRACPLL_CTL1, 0x02U),
-};
-
 static void fracpll_off(void) MS_SAMEBANK
 {
-    reg_apply_seq(fracpll_off_seq, REG_SEQ_LEN(fracpll_off_seq));
+    XBYTE[REG_FRACPLL_CTL]  |= 0x07U;
+    XBYTE[REG_CLK_GATE]     &= (uint8_t)~0x01U;
+    XBYTE[REG_FRACPLL_CTL1] &= (uint8_t)~0x02U;
 }
 
 static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
@@ -134,7 +124,8 @@ static void pixel_pll_program(uint16_t clk_10k) MS_SAMEBANK
     XBYTE[REG_FRACPLL_CTL15] = 0x00U;
     XBYTE[REG_FRACPLL_CTL] &= (uint8_t)~0x07U;
     delay_units(10U);
-    reg_apply_seq(fracpll_on_tail_seq, REG_SEQ_LEN(fracpll_on_tail_seq));
+    XBYTE[REG_CLK_GATE] |= 0x01U;
+    XBYTE[REG_FRACPLL_CTL1] |= 0x02U;
     XBYTE[REG_FRACPLL_CTL16] = 0x01U;
 }
 
@@ -334,14 +325,6 @@ void rx_interlace_set(uint8_t interlaced)
     }
 }
 
-static const __code struct reg8_op raw_bypass_seq[] = {
-    REG8_W(REG_IN_FORMAT_A, 0x02U),
-    REG8_W(REG_IN_FORMAT_B, 0x00U),
-    REG8_CLR(REG_CAPTURE_CTL, CAPTURE_MUX_MASK),
-    REG8_CLR(REG_IN_COLOUR_CTRL, IN_COLOUR_LINE_X2),
-    REG8_CLR(REG_IN_WIN_CTRL, IN_WIN_CUSTOM),
-};
-
 void input_colour_format_apply(const __xdata struct hdmi_info *info,
                                const __xdata struct video_timing *meas)
 {
@@ -363,16 +346,18 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
     else
         XBYTE[REG_IN_COLOUR_CTRL] &= (uint8_t)~IN_COLOUR_YCBCR;
 
+    XBYTE[REG_IN_COLOUR_CTRL] &= (uint8_t)~IN_COLOUR_LINE_X2;
+    XBYTE[REG_IN_WIN_CTRL]    &= (uint8_t)~IN_WIN_CUSTOM;
+
     /* Transparent raw 4:2:2 capture mode (hsdaoh): bypass CSC and pre-decimation. */
     if ((raw_bypass_mode & (RAW_BYPASS_VEHC_BIT | RAW_BYPASS_422_BIT))
         == (RAW_BYPASS_VEHC_BIT | RAW_BYPASS_422_BIT)) {
         in_predec_4k = 0U;
-        reg_apply_seq(raw_bypass_seq, REG_SEQ_LEN(raw_bypass_seq));
+        XBYTE[REG_IN_FORMAT_A] = 0x02U;
+        XBYTE[REG_IN_FORMAT_B] = 0x00U;
+        XBYTE[REG_CAPTURE_CTL] &= (uint8_t)~CAPTURE_MUX_MASK;
         return;
     }
-
-    XBYTE[REG_IN_COLOUR_CTRL] &= (uint8_t)~IN_COLOUR_LINE_X2;
-    XBYTE[REG_IN_WIN_CTRL]    &= (uint8_t)~IN_WIN_CUSTOM;
 
     if (in_timing.vactive == 2160U || cs == HDMI_YUV420) {
         in_predec_4k = 1U;
@@ -433,10 +418,11 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
 
     if (cs == HDMI_RGB) {
         uint8_t lim = cfg_live.rgb_limit;
+        uint8_t yq = info->avi_q_yq & 0x03U;
         if (lim == 2U
             || (lim == 0U
-                && ((info->avi_q_yq & 0x03U) == 2U || info->hdmi_flag == 0U
-                    || ((info->avi_q_yq & 0x03U) == 0U
+                && (yq == 2U || info->hdmi_flag == 0U
+                    || (yq == 0U
                         && (info->vic == 1U
                             || (info->vic == 0U
                                 && !(info->video_format == 1U
@@ -452,6 +438,8 @@ void input_colour_format_apply(const __xdata struct hdmi_info *info,
                            | pixel_mux;
 }
 
+static __xdata uint16_t otg_win[6];
+
 static void otg_write_win(uint16_t base) MS_SAMEBANK
 {
     xcopy(&XBYTE[base], (const __xdata uint8_t *)otg_win, 12U);
@@ -461,24 +449,25 @@ void out_timing_apply(const __xdata struct video_timing *t)
 {
     uint8_t pol;
 
-    xcopy((volatile __xdata uint8_t *)&otg_t,
-          (const __xdata uint8_t *)t, (uint8_t)sizeof(otg_t));
-    pol = (uint8_t)~(uint8_t)(otg_t.polarity << 4);
+    if (t != &out_timing)
+        xcopy((volatile __xdata uint8_t *)&out_timing,
+              (const __xdata uint8_t *)t, (uint8_t)sizeof(out_timing));
+    pol = (uint8_t)~(uint8_t)(out_timing.polarity << 4);
 
     /* Progressive output: clear bit 0 and apply inverted H/V sync polarity to [6:5]. */
     XBYTE[REG_OTG_CTRL] = (XBYTE[REG_OTG_CTRL] & (uint8_t)~0x61U) | (pol & 0x60U);
 
-    xcopy(&XBYTE[REG_OTG_HTOTAL], (const __xdata uint8_t *)&otg_t.htotal, 4U);
-    xcopy(&XBYTE[REG_OTG_HSYNC],  (const __xdata uint8_t *)&otg_t.hsyncwidth, 4U);
+    xcopy(&XBYTE[REG_OTG_HTOTAL], (const __xdata uint8_t *)&out_timing.htotal, 4U);
+    xcopy(&XBYTE[REG_OTG_HSYNC],  (const __xdata uint8_t *)&out_timing.hsyncwidth, 4U);
 
-    otg_win[0] = otg_t.hoffset;
-    otg_win[1] = (uint16_t)(otg_t.hoffset + otg_t.hactive);
-    otg_win[2] = otg_t.voffset;
-    otg_win[3] = (uint16_t)(otg_t.voffset + otg_t.vactive);
+    otg_win[0] = out_timing.hoffset;
+    otg_win[1] = (uint16_t)(otg_win[0] + out_timing.hactive);
+    otg_win[2] = out_timing.voffset;
+    otg_win[3] = (uint16_t)(otg_win[2] + out_timing.vactive);
     otg_write_win(REG_OTG_WIN2);
 
     if (sc_disp_w != 0U && sc_disp_h != 0U
-        && sc_disp_w <= otg_t.hactive && sc_disp_h <= otg_t.vactive) {
+        && sc_disp_w <= out_timing.hactive && sc_disp_h <= out_timing.vactive) {
         otg_win[0] += sc_pad_x;
         otg_win[1] = (uint16_t)(otg_win[0] + sc_disp_w);
         otg_win[2] += sc_pad_y;
@@ -514,12 +503,6 @@ static void output_recycle_twice(void) MS_SAMEBANK
     }
 }
 
-/* Exact 96000 / div for div in 3..19 (clamped to [4800, 34000] outside). */
-static const __code uint16_t pixclk_div_tbl[17] = {
-    32000U, 24000U, 19200U, 16000U, 13714U, 12000U, 10666U, 9600U,
-    8727U,  8000U,  7384U,  6857U,  6400U,  6000U,  5647U,  5333U, 5052U
-};
-
 void pixclk_set_divider(uint8_t div)
 {
     XBYTE[REG_PIXCLK_DIV] = 0xF0U;
@@ -528,7 +511,7 @@ void pixclk_set_divider(uint8_t div)
     else if (div >= 20U)
         pixel_clk_rate = PIXCLK_MIN_10K;
     else
-        pixel_clk_rate = pixclk_div_tbl[div - 3U];
+        pixel_clk_rate = (uint16_t)(96000UL / (uint32_t)div);
     pixel_pll_prog_wait();
     pixclk_div_reg = (uint8_t)(div - 1U);
     XBYTE[REG_PIXCLK_DIV] = pixclk_div_reg;
@@ -620,13 +603,6 @@ static const __code struct reg8_op cap_v2_resume_tail_seq[] = {
     REG8_SET(REG_OTG_STROBE, 0x01U),
 };
 
-static const __code struct reg8_op vid_rst_up_seq[] = {
-    REG8_SET(REG_SYS_F003, 0xFCU),
-    REG8_SET(REG_SYS_F004, 0x01U),
-    REG8_SET(REG_USB_RST_CTL, 0xFCU),
-    REG8_SET(REG_SYS_F00C, 0x01U),
-};
-
 static void mjpeg_setup_atomic(void) MS_SAMEBANK
 {
     mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
@@ -654,13 +630,14 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     pixel_pll_prog_wait();
     XBYTE[REG_PIXCLK_DIV] = pixclk_div_reg;
     pll2_enable(hi_res);
-    reg_apply_seq(vid_rst_up_seq, REG_SEQ_LEN(vid_rst_up_seq));
+    XBYTE[REG_SYS_F003]    |= 0xFCU;
+    XBYTE[REG_SYS_F004]    |= 0x01U;
+    XBYTE[REG_USB_RST_CTL] |= 0xFCU;
+    XBYTE[REG_SYS_F00C]    |= 0x01U;
 
     f5ed_f5cf_enable(1U);
-    XBYTE[REG_PATH_STATE]    = 0x23U;
-    XBYTE[REG_UNIT_OFF]     &= (uint8_t)~0x01U;
     sdram_tap_apply(hi_res);
-    XBYTE[REG_RX_BLOCK]     |= 0x01U;
+    reg_apply_seq(recycle_mid_seq, 3U);
     XBYTE[REG_CAP_HOLD_F050] &= (uint8_t)~0x01U;
 
     /* Re-program OTG/scaler/VEHC/PU/borders with clocks and resets up so stop->restart latches cleanly. */
@@ -722,12 +699,6 @@ void video_capture_pause_hw(void)
     reg_apply_seq(cap_pause_seq, REG_SEQ_LEN(cap_pause_seq));
 }
 
-static const __code struct reg8_op cap_v2_unhold_seq[] = {
-    REG8_CLR(REG_CAP_HOLD_F050, 0x01U),
-    REG8_SET(REG_USB_RST_CTL, 0x80U),
-    REG8_SET(REG_SYS_F00C, 0x01U),
-};
-
 void video_capture_resume(void)
 {
     video_v2_path_resume(1U);
@@ -735,8 +706,11 @@ void video_capture_resume(void)
 
 void video_v2_path_resume(uint8_t resume_cap) MS_SAMEBANK
 {
-    if (resume_cap != 0U)
-        reg_apply_seq(cap_v2_unhold_seq, REG_SEQ_LEN(cap_v2_unhold_seq));
+    if (resume_cap != 0U) {
+        XBYTE[REG_CAP_HOLD_F050] &= (uint8_t)~0x01U;
+        XBYTE[REG_USB_RST_CTL]   |= 0x80U;
+        XBYTE[REG_SYS_F00C]      |= 0x01U;
+    }
     if (cur_format == UVC_FMT_MJPEG) {
         XBYTE[REG_CAP_PATH_F04C] |= 0x02U;
         if (resume_cap != 0U)

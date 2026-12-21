@@ -62,12 +62,10 @@ void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK
 {
     uint16_t p = in_timing.pixclk;
 
-    if (cd == 1U)
-        p -= (uint16_t)((p + 4U) / 5U);
-    else if (cd == 2U)
-        p -= (uint16_t)((p + 2U) / 3U);
-    else if (cd >= 3U)
-        p >>= 1;
+    if (cd != 0U) {
+        uint8_t d = (cd == 1U) ? 5U : ((cd == 2U) ? 3U : 2U);
+        p -= (uint16_t)((p + (uint16_t)(d - 1U)) / d);
+    }
     in_timing.pixclk = p;
 }
 
@@ -200,9 +198,13 @@ void sharpness_apply(void)
  *   transparent RGB24 bypass, or whenever PU sliders are neutral and stock MJPEG VEHC
  *   midpoint mode is off (avoids neutral VEHC -1 LSB chroma loss on YCbCr/limited video).
  * - Engage VEHC (0x00) only when any PU slider moves off 50 or stock MJPEG VEHC mode is on. */
+static uint8_t pu_is_neutral(const __xdata uint8_t *v) MS_SAMEBANK
+{
+    return (v[0] == 50U && v[1] == 50U && v[2] == 50U && v[3] == 50U) ? 1U : 0U;
+}
+
 void vehc_range_apply(void)
 {
-    uint8_t pu_neutral;
     uint8_t val = 0x11U;
     uint8_t byp = ((raw_bypass_mode & RAW_BYPASS_VEHC_BIT) != 0U
 #if MS_IS_S_SERIES
@@ -218,9 +220,7 @@ void vehc_range_apply(void)
         XBYTE[REG_SCALER_STROBE] &= (uint8_t)~0x80U;
 #endif
     if (byp == 0U) {
-        pu_neutral = (pu_val[0] == 50U && pu_val[1] == 50U
-                   && pu_val[2] == 50U && pu_val[3] == 50U) ? 1U : 0U;
-        if (pu_neutral == 0U
+        if (pu_is_neutral(pu_val) == 0U
             || (cfg_live.mjpeg_vehc_mode != 0U && cur_format == UVC_FMT_MJPEG))
             val = 0x00U;
     }
@@ -249,7 +249,7 @@ void vehc_apply_pu(uint8_t dirty_mask, const __xdata uint8_t *v)
 {
     uint8_t stock = (cfg_live.mjpeg_vehc_mode != 0U
                      && cur_format == UVC_FMT_MJPEG
-                     && v[0] == 50U && v[1] == 50U && v[2] == 50U && v[3] == 50U) ? 1U : 0U;
+                     && pu_is_neutral(v) != 0U) ? 1U : 0U;
     uint8_t i;
     uint8_t m = 1U;
 
@@ -353,6 +353,8 @@ void video_freeze_sync(void)
 #if MS_IS_S_SERIES
         if ((XBYTE[XRAM_PATH_MODE] & 0x10U) != 0U)
             XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
+        if ((XBYTE[XRAM_PATH_MODE] & 0x0CU) != 0U)
+            XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x02U] |= 0x08U;
 #endif
     } else {
 #if MS_HAS_OVERLAY
@@ -362,6 +364,7 @@ void video_freeze_sync(void)
         XBYTE[REG_RX_F582] &= (uint8_t)~0x08U;
 #if MS_IS_S_SERIES
         XBYTE[REG_S_NV12_UV_FE82] &= (uint8_t)~0x08U;
+        XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x02U] &= (uint8_t)~0x08U;
 #endif
     }
 }
@@ -427,6 +430,17 @@ static void pu_snap_read(void) MS_SAMEBANK
     EA = 1;
 }
 
+static void s_pu_apply_and_sync(uint8_t apply_mask) MS_SAMEBANK
+{
+    pu_snap_read();
+    if (apply_mask != 0U)
+        vehc_apply_pu(apply_mask, pu_snap);
+    vehc_range_apply();
+#if MS_IS_S_SERIES
+    s_rgb24_bypass_sync_pu(pu_snap[0], pu_snap[1], pu_snap[2], pu_snap[3]);
+#endif
+}
+
 static uint8_t video_want_stream(void) MS_SAMEBANK
 {
     return UVC_WANT_STREAM();
@@ -456,10 +470,8 @@ void stream_state_sync(void)
     uint8_t want;
     uint8_t live;
     uint8_t dirty;
-#if MS_IS_S_SERIES
     uint8_t vrun;
     uint8_t stop_pend;
-#endif
     uint8_t saved_st;
     uint8_t asleep;
     __xdata uint8_t settle_ms;
@@ -521,12 +533,7 @@ void stream_state_sync(void)
         dirty = pu_dirty;
         pu_dirty = 0U;
         EA = 1;
-        pu_snap_read();
-        vehc_apply_pu(dirty, pu_snap);
-        vehc_range_apply();
-#if MS_IS_S_SERIES
-        s_rgb24_bypass_sync_pu(pu_snap[0], pu_snap[1], pu_snap[2], pu_snap[3]);
-#endif
+        s_pu_apply_and_sync(dirty);
     }
 
     /* Keep EA=0 strictly around shared DWC3/EP7 handoffs, never across PLL/video spins. */
@@ -546,20 +553,14 @@ void stream_state_sync(void)
     }
     live = stream_live;
     dirty = vs_dirty;
-#if MS_IS_S_SERIES
     vrun = video_running;
     stop_pend = video_stop_pending;
     if (stop_pend != 0U)
         video_stop_pending = 0U;
     if (dirty != 0U && vrun == 0U && live != 0U && want != 0U)
         vs_dirty = 0U;
-#else
-    if (dirty != 0U && video_running == 0U && live != 0U && want != 0U)
-        vs_dirty = 0U;
-#endif
     EA = 1;
 
-#if MS_IS_S_SERIES
     if ((vrun != 0U || stop_pend != 0U) && (live == 0U || want == 0U)) {
         video_stop_now();
         return;
@@ -568,11 +569,16 @@ void stream_state_sync(void)
         if (stop_pend != 0U)
             video_path_stop();
         video_restarting = 1U;
+#if MS_IS_S_SERIES
         overlay_prepare();
 #if MS_DEMO_HOOKS
         frame_rate_apply();
 #else
         if (OVERLAY_OR_ACTIVE(dirty != 0U || stop_pend != 0U))
+            frame_rate_apply();
+#endif
+#else
+        if (dirty != 0U || stop_pend != 0U)
             frame_rate_apply();
 #endif
         saved_st = video_restart_begin(&settle_ms);
@@ -591,24 +597,10 @@ void stream_state_sync(void)
             video_path_stop();
             return;
         }
-#else
-    if (video_running != 0U && (live == 0U || want == 0U)) {
-        video_stop_now();
-        return;
-    }
-    if (video_running == 0U && live != 0U && want != 0U) {
-        if (dirty != 0U)
-            frame_rate_apply();
-        saved_st = video_restart_begin(&settle_ms);
-        video_running = 1U;
-#endif
         /* Keep USB INT0 and timers responsive across the frame settle delay. */
         while (settle_ms != 0U) {
             if (stream_live == 0U || video_want_stream() == 0U || vs_dirty != 0U
-#if MS_IS_S_SERIES
-                || video_stop_pending != 0U
-#endif
-                )
+                || video_stop_pending != 0U)
                 break;
 #if MS_IS_S_SERIES
             if (aud_cfg_dirty != 0U)
@@ -621,30 +613,19 @@ void stream_state_sync(void)
         EA = 0;
         live = stream_live;
         dirty = vs_dirty;
-#if MS_IS_S_SERIES
         stop_pend = video_stop_pending;
         if (live == 0U || want == 0U || dirty != 0U || stop_pend != 0U)
             video_stop_pending = 0U;
-#endif
         EA = 1;
-#if MS_IS_S_SERIES
         if (live != 0U && want != 0U && dirty == 0U && stop_pend == 0U) {
-#else
-        if (live != 0U && want != 0U && dirty == 0U) {
-#endif
             video_restart_finish(saved_st);
         } else {
             video_stop_now();
         }
         return;
     }
-#if MS_IS_S_SERIES
     if (dirty != 0U && vrun != 0U)
         video_stop_now();
-#else
-    if (dirty != 0U && video_running != 0U)
-        video_stop_now();
-#endif
 }
 
 /* Main-loop config consumer body (BANK0): applies snapshot claimed under EA=0 in cfg.c. */
@@ -680,21 +661,17 @@ void cfg_apply_claimed(void)
         hdmi_rx_reapply_raw_bypass();
     } else if (dirty2 & CFG_DIRTY2_RGB_LIMIT) {
         hdmi_rx_reapply_input_colour();
+#if MS_IS_S_SERIES
+        if (cur_format == UVC_FMT_RGB24 && raw_bypass_mode == 0U && video_running != 0U)
+            uvc_mark_vs_dirty();
+#endif
     }
 
     if (dirty & (CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
         uint8_t apply_mask = (dirty & CFG_DIRTY_MJPEG_VEHC) ? 0x0FU : pu_mask;
-        pu_snap_read();
-        if (apply_mask != 0U)
-            vehc_apply_pu(apply_mask, pu_snap);
-    }
-
-    if (dirty & (CFG_DIRTY_SHARPNESS | CFG_DIRTY_PU | CFG_DIRTY_MJPEG_VEHC)) {
+        s_pu_apply_and_sync(apply_mask);
+    } else if (dirty & CFG_DIRTY_SHARPNESS) {
         vehc_range_apply();
-#if MS_IS_S_SERIES
-        if ((dirty & CFG_DIRTY_PU) != 0U)
-            s_rgb24_bypass_sync_pu(pu_snap[0], pu_snap[1], pu_snap[2], pu_snap[3]);
-#endif
     }
 
     if (dirty & CFG_DIRTY_MJPEG_Q) {
@@ -725,16 +702,15 @@ void cfg_apply_claimed(void)
             frame_rate_apply();
         else
             uvc_mark_vs_dirty();
-    } else if (dirty2 & (CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT)) {
-        video_aspect_reapply();
     }
+    if (dirty2 & (CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT))
+        video_aspect_reapply();
 #else
-    if (dirty2 & (CFG_DIRTY2_DEINT | CFG_DIRTY2_LOW_LATENCY)) {
-        uint8_t cap_active = video_capture_pause();
-        scaler_window_apply();
-        out_timing_apply(&out_timing);
-        if (cap_active != 0U)
-            video_capture_resume();
+    if (dirty2 & (CFG_DIRTY2_ASPECT | CFG_DIRTY2_DEINT | CFG_DIRTY2_LOW_LATENCY)) {
+        if (video_running != 0U)
+            frame_rate_apply();
+        else
+            uvc_mark_vs_dirty();
     }
 #endif
 }

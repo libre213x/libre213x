@@ -65,7 +65,7 @@ extern __xdata struct hdmi_info rx_info;
 extern __xdata uint8_t rx_hdr_valid;
 extern __xdata uint8_t rx_hdr_eotf;
 extern __xdata uint8_t rx_hdr_pkt[26];
-#if MS_IS_S_SERIES && MS_HAS_HDMI_TX
+#if MS_HAS_HDMI_TX
 extern __xdata uint8_t rx_vsi_valid;
 extern __xdata uint8_t rx_vsi_len;
 extern __xdata uint8_t rx_vsi_pkt[27];

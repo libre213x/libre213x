@@ -50,12 +50,14 @@
     "lpcm_audio_2ch": {
       "max_channels": 2,
       "sample_rates_mask": 7,
+      "sample_rates_mask_v3": 31,
       "bit_depths_mask": 7,
       "speaker_alloc": 1
     },
     "lpcm_audio_6ch": {
       "max_channels": 6,
       "sample_rates_mask": 7,
+      "sample_rates_mask_v3": 31,
       "bit_depths_mask": 7,
       "speaker_alloc": 15
     },

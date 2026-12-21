@@ -151,8 +151,9 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
         tx_if_buf[4] |= (uint8_t)(((rx_info.avi_it_content - 1U) << 4) & 0x30U);
     }
     if (clamped == 0U) {
-        tx_if_buf[2] |= (uint8_t)((rx_info.avi_q_yq << 2) & 0x0CU);
-        tx_if_buf[4] |= (uint8_t)((rx_info.avi_q_yq << 2) & 0xC0U);
+        uint8_t q = (uint8_t)(rx_info.avi_q_yq << 2);
+        tx_if_buf[2] |= q & 0x0CU;
+        tx_if_buf[4] |= q & 0xC0U;
     }
 
     tx_send_infoframe(INFO_TYPE_AVI, 2U, 13U);
@@ -181,27 +182,21 @@ static void tx_send_audio(void) MS_SAMEBANK
 static void tx_send_vsif(void) MS_SAMEBANK
 {
     uint8_t vlen;
-#if MS_TX_CTRL_CAPABLE && MS_IS_S_SERIES
+#if MS_TX_CTRL_CAPABLE
     uint8_t vmode = (uint8_t)((tx_ctrl.mode_flags & TX_MODE_VSIF_MASK) >> TX_MODE_VSIF_SHIFT);
 #endif
 
     XBYTE[REG_TX_PKT_CFG] &= (uint8_t)~0x01U;
 #if MS_TX_CTRL_CAPABLE
-#if MS_IS_S_SERIES
     if (vmode == TX_VSIF_STRIP)
         return;
     if (vmode == TX_VSIF_PASSTHROUGH) {
-        if (rx_vsi_valid == 0U || rx_vsi_len < 3U)
+        if (rx_vsi_valid == 0U)
             return;
-        xcopy(tx_if_buf, rx_vsi_pkt, rx_vsi_len);
-        tx_send_infoframe(INFO_TYPE_VSIF, 1U, rx_vsi_len);
-        XBYTE[REG_TX_PKT_CFG] |= 0x01U;
-        return;
+        vlen = rx_vsi_len;
+        xcopy(tx_if_buf, rx_vsi_pkt, vlen);
+        goto send_vsif;
     }
-#else
-    if ((tx_ctrl.mode_flags & TX_MODE_VSIF_MASK) == (TX_VSIF_STRIP << TX_MODE_VSIF_SHIFT))
-        return;
-#endif
 #endif
     if (rx_info.video_format == 0U)
         return;
@@ -214,6 +209,9 @@ static void tx_send_vsif(void) MS_SAMEBANK
     tx_if_buf[4] = (rx_info.video_format == 1U)
                  ? rx_info.hdmi_vic
                  : (uint8_t)(rx_info.structure_3d << 4);
+#if MS_TX_CTRL_CAPABLE
+send_vsif:
+#endif
     tx_send_infoframe(INFO_TYPE_VSIF, 1U, vlen);
     XBYTE[REG_TX_PKT_CFG] |= 0x01U;
 }
@@ -494,7 +492,7 @@ static void tx_apply_avmute(void) MS_SAMEBANK
     }
 #endif
 #if !MS_IS_S_SERIES
-    if ((XBYTE[REG_TX_AVMUTE] & 0x06U) == 0U)
+    if ((XBYTE[REG_TX_AVMUTE] & 0x02U) == 0U)
         fracpll_pulse_on();
 #endif
 }

@@ -102,10 +102,8 @@ volatile __xdata uint8_t stream_live;
 volatile __xdata uint8_t pu_dirty;
 volatile __xdata uint8_t vs_dirty;
 __xdata uint8_t video_running;
-#if MS_IS_S_SERIES
 volatile __xdata uint8_t video_stop_pending;
 volatile __xdata uint8_t video_restarting;
-#endif
 __xdata uint8_t cur_format;
 __xdata uint8_t cur_frame;
 __xdata uint8_t stream_fps;
@@ -163,7 +161,7 @@ static void uvc_vc_reply_u8(uint8_t v, uint8_t clr_err) MS_NONBANKED
 
 static void uvc_vc_reply_le16(uint16_t v) MS_NONBANKED
 {
-    put_le16_x(uvc_reply, v);
+    *(__xdata uint16_t *)uvc_reply = v;
     vc_error = UVC_ERR_NO_ERROR;
     uvc_send_reply(2U);
 }
@@ -190,6 +188,8 @@ static uint8_t vs_max_frame(uint8_t speed, uint8_t fmt) MS_NONBANKED
         if (fmt == UVC_FMT_RGB24)
             return UVC_SS_FRAMES_RGB24;
     }
+    if (fmt == UVC_FMT_MJPEG)
+        return 7U;
 #else
     if (fmt == UVC_FMT_MJPEG)
         return UVC_MAX_FRAMES;
@@ -268,6 +268,7 @@ static const __code uint32_t vs_iv_tbl[] = {
 };
 
 #if MS_IS_S_SERIES
+#define UVC_IV_CNT              9U
 #define IV_IDX_240              0U
 #define IV_IDX_144              1U
 #define IV_IDX_120              2U
@@ -278,6 +279,7 @@ static const __code uint32_t vs_iv_tbl[] = {
 #define IV_IDX_10               7U
 #define IV_IDX_5                8U
 #else
+#define UVC_IV_CNT              6U
 #define IV_IDX_60               0U
 #define IV_IDX_50               1U
 #define IV_IDX_30               2U
@@ -286,187 +288,153 @@ static const __code uint32_t vs_iv_tbl[] = {
 #define IV_IDX_5                5U
 #endif
 
-static uint8_t vs_hs_yuy2_idx(uint8_t frame) MS_NONBANKED
+static const __code uint16_t vs_iv32_tbl[UVC_IV_CNT] = {
+#if MS_IS_S_SERIES
+    (uint16_t)(IV_240FPS >> 5),
+    (uint16_t)(IV_144FPS >> 5),
+    (uint16_t)(IV_120FPS >> 5),
+#endif
+    (uint16_t)(IV_60FPS >> 5),
+    (uint16_t)(IV_50FPS >> 5),
+    (uint16_t)(IV_30FPS >> 5),
+    (uint16_t)(IV_25FPS >> 5),
+    (uint16_t)(IV_10FPS >> 5),
+    (uint16_t)(IV_5FPS >> 5)
+};
+
+#define IV_BIT(x)               (1U << (x))
+#define IV_MASK_60_50_30        (IV_BIT(IV_IDX_60) | IV_BIT(IV_IDX_50) | IV_BIT(IV_IDX_30))
+#define IV_MASK_60_30           (IV_BIT(IV_IDX_60) | IV_BIT(IV_IDX_30))
+#define VS_CAP(mask, def)       ((uint16_t)(mask) | ((uint16_t)(def) << 9))
+
+enum vs_cap_id {
+    CAP_60_50_30_D60 = 0,
+    CAP_60_50_30_D30,
+    CAP_30_D30,
+    CAP_HS_30_10,
+    CAP_HS_10_5,
+    CAP_HS_5,
+    CAP_HS_30_5,
+#if MS_IS_S_SERIES
+    CAP_50_30_D50,
+    CAP_25_D25,
+    CAP_MJPG_F1,
+    CAP_MJPG_F7,
+    CAP_60_30_D60,
+    CAP_NV12_F1,
+#endif
+};
+
+static const __code uint16_t vs_cap_tbl[] = {
+    VS_CAP(IV_MASK_60_50_30, IV_IDX_60),
+    VS_CAP(IV_MASK_60_50_30, IV_IDX_30),
+    VS_CAP(IV_BIT(IV_IDX_30), IV_IDX_30),
+    VS_CAP(IV_BIT(IV_IDX_30) | IV_BIT(IV_IDX_25) | IV_BIT(IV_IDX_10), IV_IDX_30),
+    VS_CAP(IV_BIT(IV_IDX_10) | IV_BIT(IV_IDX_5), IV_IDX_10),
+    VS_CAP(IV_BIT(IV_IDX_5), IV_IDX_5),
+    VS_CAP(IV_BIT(IV_IDX_30) | IV_BIT(IV_IDX_25) | IV_BIT(IV_IDX_10) | IV_BIT(IV_IDX_5), IV_IDX_30),
+#if MS_IS_S_SERIES
+    VS_CAP(IV_BIT(IV_IDX_50) | IV_BIT(IV_IDX_30), IV_IDX_50),
+    VS_CAP(IV_BIT(IV_IDX_25), IV_IDX_25),
+    VS_CAP(IV_MASK_60_50_30 | IV_BIT(IV_IDX_240) | IV_BIT(IV_IDX_144) | IV_BIT(IV_IDX_120), IV_IDX_60),
+    VS_CAP(IV_BIT(IV_IDX_144) | IV_MASK_60_30, IV_IDX_60),
+    VS_CAP(IV_MASK_60_30, IV_IDX_60),
+    VS_CAP(IV_MASK_60_50_30 | IV_BIT(IV_IDX_120), IV_IDX_30),
+#endif
+};
+
+static const __code uint8_t vs_hs_yuy2_cap[6] = {
+    CAP_HS_5, CAP_HS_10_5, CAP_HS_30_10, CAP_HS_5, CAP_HS_30_10, CAP_HS_30_10
+};
+
+#if MS_IS_S_SERIES
+static const __code uint8_t vs_ss_cap[4][8] = {
+    { CAP_60_50_30_D30, CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_60_50_30_D60,
+      CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_50_30_D50,    CAP_25_D25 },
+    { CAP_MJPG_F1,      CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_60_50_30_D60,
+      CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_MJPG_F7,      CAP_60_30_D60 },
+    { CAP_NV12_F1,      CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_60_50_30_D60,
+      CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_60_30_D60,    CAP_30_D30 },
+    { CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_60_50_30_D60,
+      CAP_60_50_30_D60, CAP_60_50_30_D60, CAP_30_D30,       CAP_60_50_30_D60 }
+};
+#endif
+
+static __xdata uint16_t vs_mask_tmp;
+static __xdata uint8_t  vs_def_tmp;
+
+static void vs_caps_load(uint8_t fmt, uint8_t frame) MS_NONBANKED
 {
-    if (frame == 1U || frame == 4U)
-        return IV_IDX_5;
-    if (frame == 2U)
-        return IV_IDX_10;
-    return IV_IDX_30;
+    uint8_t cid;
+    uint16_t ent;
+
+#if MS_IS_S_SERIES
+    if (dwc.speed == USB_SPEED_SUPER) {
+        cid = vs_ss_cap[fmt - 1U][(frame >= 8U) ? 7U : (uint8_t)(frame - 1U)];
+    } else if (fmt == UVC_FMT_MJPEG) {
+        cid = (frame == 7U) ? CAP_30_D30 : CAP_60_50_30_D60;
+    } else
+#else
+    if (dwc.speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
+        if (frame == 7U)
+            cid = CAP_30_D30;
+        else if (fmt != UVC_FMT_MJPEG && frame == 1U)
+            cid = CAP_60_50_30_D30;
+        else
+            cid = CAP_60_50_30_D60;
+    } else
+#endif
+    {
+        cid = (frame >= 1U && frame <= 6U) ? vs_hs_yuy2_cap[frame - 1U] : CAP_HS_30_5;
+    }
+    ent = vs_cap_tbl[cid];
+    vs_mask_tmp = ent & 0x01FFU;
+    vs_def_tmp = (uint8_t)(ent >> 9);
 }
 
-static uint8_t vs_default_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
+static uint8_t vs_bound_idx(uint8_t fmt, uint8_t frame, uint8_t is_max) MS_NONBANKED
 {
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2) {
-            if (frame == 7U) return IV_IDX_50;
-            if (frame == 8U) return IV_IDX_25;
-        } else if ((fmt == UVC_FMT_NV12 && frame == 8U)
-                   || (fmt == UVC_FMT_RGB24 && frame == 7U)) {
-            return IV_IDX_30;
-        }
-        return ((fmt == UVC_FMT_YUY2 || fmt == UVC_FMT_NV12) && frame == 1U)
-             ? IV_IDX_30 : IV_IDX_60;
-    }
-    if (fmt == UVC_FMT_MJPEG)
-        return IV_IDX_60;
-#else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
-        if (frame == 6U || (fmt != UVC_FMT_MJPEG && frame == 1U))
-            return IV_IDX_30;
-        return IV_IDX_60;
-    }
-#endif
-    return vs_hs_yuy2_idx(frame);
-}
+    uint16_t m;
+    uint8_t i = 0U;
+    uint8_t pick = 0U;
 
-static uint8_t vs_min_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
-{
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2) {
-            if (frame == 7U) return IV_IDX_50;
-            if (frame == 8U) return IV_IDX_25;
-            return IV_IDX_60;
+    vs_caps_load(fmt, frame);
+    for (m = vs_mask_tmp; m != 0U; m >>= 1, i++) {
+        if ((m & 1U) != 0U) {
+            pick = i;
+            if (is_max == 0U)
+                break;
         }
-        if (fmt == UVC_FMT_MJPEG) {
-            if (frame == 1U) return IV_IDX_240;
-            if (frame == 7U) return IV_IDX_144;
-            return IV_IDX_60;
-        }
-        if (fmt == UVC_FMT_NV12) {
-            if (frame == 1U) return IV_IDX_120;
-            if (frame == 8U) return IV_IDX_30;
-            return IV_IDX_60;
-        }
-        if (fmt == UVC_FMT_RGB24 && frame == 7U)
-            return IV_IDX_30;
-        return IV_IDX_60;
     }
-    if (fmt == UVC_FMT_MJPEG)
-        return IV_IDX_60;
-#else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG) {
-        if (frame == 6U)
-            return IV_IDX_30;
-        return IV_IDX_60;
-    }
-#endif
-    return vs_hs_yuy2_idx(frame);
-}
-
-static uint8_t vs_max_idx(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
-{
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2 && frame == 8U)
-            return IV_IDX_25;
-        return IV_IDX_30;
-    }
-    if (fmt == UVC_FMT_MJPEG)
-        return IV_IDX_30;
-    if (frame == 3U || frame == 5U || frame == 6U)
-        return IV_IDX_10;
-#else
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
-        return IV_IDX_30;
-    if (frame == 3U || frame == 5U)
-        return IV_IDX_10;
-#endif
-    return IV_IDX_5;
+    return pick;
 }
 
 /* Snap vs_iv_tmp to nearest legal discrete interval (ties prefer >= req). */
-static void vs_snap_interval_tmp(uint8_t speed, uint8_t fmt, uint8_t frame) MS_NONBANKED
+static void vs_snap_interval_tmp(uint8_t fmt, uint8_t frame) MS_NONBANKED
 {
     uint16_t iv32;
-    uint8_t idx;
+    uint16_t m;
+    uint16_t mid;
+    uint8_t i = 0U;
+    uint8_t pick = 0xFFU;
 
+    vs_caps_load(fmt, frame);
     if (vs_iv_tmp == 0UL) {
-        idx = vs_default_idx(speed, fmt, frame);
-        goto done;
-    }
-    iv32 = (vs_iv_tmp >= 0x200000UL) ? 0xFFFFU : (uint16_t)(vs_iv_tmp >> 5);
-
-#if MS_IS_S_SERIES
-    if (speed == USB_SPEED_SUPER) {
-        if (fmt == UVC_FMT_YUY2) {
-            if (frame == 7U) {
-                idx = (iv32 <= 8333U) ? IV_IDX_50 : IV_IDX_30;
-                goto done;
-            }
-            if (frame == 8U) {
-                idx = IV_IDX_25;
-                goto done;
-            }
-        } else if (fmt == UVC_FMT_MJPEG) {
-            if (frame == 1U) {
-                if (iv32 < 1736U)      { idx = IV_IDX_240; goto done; }
-                if (iv32 < 2387U)      { idx = IV_IDX_144; goto done; }
-                if (iv32 < 3906U)      { idx = IV_IDX_120; goto done; }
-            } else if (frame == 7U) {
-                if (iv32 < 3689U)      { idx = IV_IDX_144; goto done; }
-                goto snap_60_30;
-            } else if (frame >= 8U) {
-                goto snap_60_30;
-            }
-        } else if (fmt == UVC_FMT_NV12) {
-            if (frame == 1U) {
-                if (iv32 < 3906U)      { idx = IV_IDX_120; goto done; }
-            } else if (frame == 7U) {
-                goto snap_60_30;
-            } else if (frame == 8U) {
-                idx = IV_IDX_30;
-                goto done;
-            }
-        } else if (fmt == UVC_FMT_RGB24) {
-            if (frame == 7U) {
-                idx = IV_IDX_30;
-                goto done;
-            }
-        }
-        goto snap_60_50_30;
-    }
-    if (fmt == UVC_FMT_MJPEG)
-        goto snap_60_50_30;
-#else
-    if (frame == 6U && (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)) {
-        idx = IV_IDX_30;
-        goto done;
-    }
-    if (speed == USB_SPEED_SUPER || fmt == UVC_FMT_MJPEG)
-        goto snap_60_50_30;
-#endif
-    if (frame == 1U || frame == 4U) {
-        idx = IV_IDX_5;
-    } else if (frame == 2U) {
-        idx = (iv32 < 46875U) ? IV_IDX_10 : IV_IDX_5;
-    } else if (iv32 <= 11458U) {
-        idx = IV_IDX_30;
-    } else if (iv32 < 21875U) {
-        idx = IV_IDX_25;
+        pick = vs_def_tmp;
     } else {
-        idx = IV_IDX_10;
+        iv32 = (vs_iv_tmp >= 0x200000UL) ? 0xFFFFU : (uint16_t)(vs_iv_tmp >> 5);
+        for (m = vs_mask_tmp; m != 0U; m >>= 1, i++) {
+            if ((m & 1U) == 0U)
+                continue;
+            if (pick != 0xFFU) {
+                mid = (uint16_t)((vs_iv32_tbl[pick] + vs_iv32_tbl[i]) >> 1);
+                if (iv32 <= mid)
+                    break;
+            }
+            pick = i;
+        }
     }
-    goto done;
-
-#if MS_IS_S_SERIES
-snap_60_30:
-    idx = (iv32 < 7812U) ? IV_IDX_60 : IV_IDX_30;
-    goto done;
-#endif
-
-snap_60_50_30:
-    if (iv32 < 5729U)
-        idx = IV_IDX_60;
-    else if (iv32 <= 8333U)
-        idx = IV_IDX_50;
-    else
-        idx = IV_IDX_30;
-
-done:
-    vs_iv_tmp = vs_iv_tbl[idx];
+    vs_iv_tmp = vs_iv_tbl[pick];
 }
 
 static void uvc_zero_reply(void) MS_NONBANKED
@@ -479,12 +447,7 @@ static void uvc_zero_reply(void) MS_NONBANKED
 
 static void uvc_put_le32_reply(uint8_t ofs, uint32_t v) MS_NONBANKED
 {
-    __xdata uint8_t *p = &uvc_reply[ofs];
-
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
+    *(__xdata uint32_t *)&uvc_reply[ofs] = v;
 }
 
 static void vs_build_record_tmp(void) MS_NONBANKED
@@ -497,7 +460,7 @@ static void vs_build_record_tmp(void) MS_NONBANKED
     if (vs_fmt_tmp == UVC_FMT_MJPEG && vs_qual_tmp != 0U) {
         if (vs_qual_tmp > 10000U)
             vs_qual_tmp = 10000U;
-        put_le16_x(&uvc_reply[14], vs_qual_tmp);
+        *(__xdata uint16_t *)&uvc_reply[14] = vs_qual_tmp;
     }
     uvc_put_le32_reply(18U, vs_frame_bytes(vs_fmt_tmp, vs_frm_tmp));
     uvc_put_le32_reply(22U, UVC_BULK_MAX_PAYLOAD);
@@ -507,27 +470,31 @@ static void vs_build_default(uint8_t speed) MS_NONBANKED
 {
     vs_fmt_tmp = UVC_FMT_YUY2;
     vs_frm_tmp = 1U;
-    vs_iv_tmp = vs_iv_tbl[vs_default_idx(speed, UVC_FMT_YUY2, 1U)];
+    vs_iv_tmp = vs_iv_tbl[(speed == USB_SPEED_SUPER) ? IV_IDX_30 : IV_IDX_5];
     vs_qual_tmp = 0U;
     vs_build_record_tmp();
 }
 
-static void vs_normalize(void) MS_NONBANKED
+static void vs_clamp_fmt_frame(void) MS_NONBANKED
 {
     uint8_t max_frm;
-
-    vs_fmt_tmp = uvc_reply[2];
-    vs_frm_tmp = uvc_reply[3];
-    vs_iv_tmp = get_le32_x(&uvc_reply[4]);
-    vs_qual_tmp = get_le16_x(&uvc_reply[14]);
 
     if (vs_fmt_tmp < 1U || vs_fmt_tmp > UVC_NUM_FORMATS)
         vs_fmt_tmp = UVC_FMT_YUY2;
     max_frm = vs_max_frame(dwc.speed, vs_fmt_tmp);
     if (vs_frm_tmp < 1U || vs_frm_tmp > max_frm)
         vs_frm_tmp = 1U;
+}
 
-    vs_snap_interval_tmp(dwc.speed, vs_fmt_tmp, vs_frm_tmp);
+static void vs_normalize(void) MS_NONBANKED
+{
+    vs_fmt_tmp = uvc_reply[2];
+    vs_frm_tmp = uvc_reply[3];
+    vs_iv_tmp = *(const __xdata uint32_t *)&uvc_reply[4];
+    vs_qual_tmp = *(const __xdata uint16_t *)&uvc_reply[14];
+
+    vs_clamp_fmt_frame();
+    vs_snap_interval_tmp(vs_fmt_tmp, vs_frm_tmp);
     vs_build_record_tmp();
 }
 
@@ -569,10 +536,8 @@ void uvc_init(void) MS_NONBANKED
     signal_present = 0U;
     stream_live = 0U;
     video_running = 0U;
-#if MS_IS_S_SERIES
     video_stop_pending = 0U;
     video_restarting = 0U;
-#endif
     vc_error = UVC_ERR_NO_ERROR;
     vs_error = UVC_ERR_NO_ERROR;
     pu_dirty = 0U;
@@ -628,6 +593,12 @@ static const __code uint8_t uvc_iso_init[8] = {
     (uint8_t)DMA_EP7_TRB, (uint8_t)(DMA_EP7_TRB >> 8),
 };
 
+static void uvc_stream_init_hdrs(uint32_t hdr) MS_NONBANKED
+{
+    dma_write32(DMA_VIDEO_A, hdr);
+    dma_write32(DMA_VIDEO_B, hdr);
+}
+
 void uvc_stream_start(uint8_t halted_hdr) MS_NONBANKED
 {
     uint32_t hdr = (halted_hdr != 0U) ? UVC_HDR_HALTED : UVC_HDR_ACTIVE;
@@ -645,21 +616,18 @@ void uvc_stream_start(uint8_t halted_hdr) MS_NONBANKED
     for (i = 0U; i < 8U; i++)
         XBYTE[REG_ISO_DMA_ADDR + i] = uvc_iso_init[i];
 
-    dma_write32(DMA_VIDEO_A, hdr);
-    dma_write32(DMA_VIDEO_B, hdr);
+    uvc_stream_init_hdrs(hdr);
 
     dwc3_link_trb(DMA_EP7_LINK_TRB, DMA_EP7_TRB);
     uvc_ep7_kick_trbs((uint16_t)DWC3_TRB_CTRL_NORMAL);
     XBYTE[REG_ISO_PKT_SIZE16] = 0x00U;
 }
 
-#if MS_IS_S_SERIES
 void uvc_stream_arm_hw(void) MS_NONBANKED
 {
     uvc_ep7_kick_trbs((uint16_t)DWC3_TRB_CTRL_NORMAL_NOIOC);
     XBYTE[REG_ISO_CTL] = 0x89U;
 }
-#endif
 
 void uvc_stream_arm(void) MS_NONBANKED
 {
@@ -667,7 +635,6 @@ void uvc_stream_arm(void) MS_NONBANKED
         return;
 
     stream_live = 1U;
-#if MS_IS_S_SERIES
     /* Defer EP7 kick and SBLK enable together until stream_state_sync() completes
      * pipeline setup; kicking TRBs while REG_ISO_CTL == 0x80 lets DWC3 drain both
      * NOIOC TRBs and stall EP7 before the hardware streamer turns on. */
@@ -675,10 +642,6 @@ void uvc_stream_arm(void) MS_NONBANKED
         || (XBYTE[REG_ISO_CTL] & 0x09U) == 0x09U)
         return;
     uvc_stream_arm_hw();
-#else
-    uvc_ep7_kick_trbs((uint16_t)DWC3_TRB_CTRL_NORMAL_NOIOC);
-    XBYTE[REG_ISO_CTL] = 0x89U;
-#endif
 }
 
 void uvc_stream_stop_ep7(void) MS_NONBANKED
@@ -720,15 +683,21 @@ static void uvc_s_sdram_disarm(uint16_t base) MS_NONBANKED
     XBYTE[base + 0x01U] &= (uint8_t)~0x2BU;
     XBYTE[base + 0x0BU] &= (uint8_t)~0xA0U;
 }
+#endif
 
-/* Non-banked S-series capture park for usb_isr CLEAR_FEATURE(HALT). */
-static void uvc_s_video_park_isr(void) MS_NONBANKED
+/* Non-banked capture park for usb_isr CLEAR_FEATURE(HALT). */
+static void uvc_video_park_isr(void) MS_NONBANKED
 {
     XBYTE[REG_VIDEO_MUTE]    |= 0x01U;
     XBYTE[REG_CAP_WIN_F04D]  &= 0x9FU;
+#if MS_IS_S_SERIES
     XBYTE[REG_CAPTURE_CTL]   &= 0x0CU;
     XBYTE[REG_CAP_PATH_F04C] &= 0xF8U;
     XBYTE[REG_SYS_F008]      &= (uint8_t)~0x04U;
+#else
+    XBYTE[REG_CAPTURE_CTL]   &= 0xFCU;
+    XBYTE[REG_CAP_PATH_F04C] &= 0xFCU;
+#endif
     if (mjpeg_enabled != 0U) {
         XBYTE[REG_MJPEG_HEAD]      = 0x00U;
         XBYTE[REG_MJPEG_HEAD + 1U] = 0x00U;
@@ -737,6 +706,7 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
         XBYTE[REG_MJPEG_CTRL]      = 0x00U;
         mjpeg_enabled = 0U;
     }
+#if MS_IS_S_SERIES
     /* Disarm all 3 SDRAM window blocks + NV12 dual-buffer handshake before gating clocks off. */
     XBYTE[REG_RX_F5BF] = 0x00U;
     uvc_s_sdram_disarm(REG_S_MJPEG_SDRAM_BASE);
@@ -778,24 +748,26 @@ static void uvc_s_video_park_isr(void) MS_NONBANKED
     XBYTE[REG_SYS_F00C]      &= 0xA0U;
     XBYTE[REG_SYS_F004]      &= 0xA0U;
 #endif
+#else
+    XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
+    XBYTE[REG_USB_RST_CTL]   &= (uint8_t)~0xFCU;
+    XBYTE[REG_SYS_F00C]      &= (uint8_t)~0x01U;
+    XBYTE[REG_SYS_F003]      &= (uint8_t)~0xFCU;
+    XBYTE[REG_SYS_F004]      &= (uint8_t)~0x01U;
+#endif
     video_running = 0U;
     video_restarting = 0U;
     video_stop_pending = 1U;
     vs_dirty = 1U;
 }
-#endif
 
 void uvc_on_ep7_clear_halt(void) MS_NONBANKED
 {
     if ((dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
-#if MS_IS_S_SERIES
         uint8_t park = (stream_live != 0U || video_running != 0U || video_restarting != 0U) ? 1U : 0U;
-#endif
         uvc_stream_stop_ep7();
-#if MS_IS_S_SERIES
         if (park != 0U)
-            uvc_s_video_park_isr();
-#endif
+            uvc_video_park_isr();
     }
     dwc3_ep_set_halt(DWC3_EP_VIDEO_IN, 0U);
     if (uvc_want_stream() != 0U) {
@@ -811,6 +783,10 @@ void uvc_on_ep7_end_complete(void) MS_NONBANKED
     dwc.eps[DWC3_EP_VIDEO_IN].flags &=
         (uint8_t)~(DWC3_EP_END_TRANSFER_PENDING | DWC3_EP_TRANSFER_STARTED);
 }
+
+static const __code uint8_t pu_max_tbl[6] = {
+    UVC_PU_MAX, UVC_PU_MAX, UVC_PU_MAX, UVC_PU_MAX, 1U, 2U
+};
 
 void uvc_vc_setup(void) MS_NONBANKED
 {
@@ -832,9 +808,10 @@ void uvc_vc_setup(void) MS_NONBANKED
     if (setup.wValue_lo != 0U)
         goto inv_ctl;
 
+    if (req != UVC_SET_CUR && setup.wLength == 0U)
+        goto inv_req;
+
     if (entity == UVC_VC_ENTITY_IF) {
-        if (setup.wLength == 0U)
-            goto inv_req;
         if (cs != UVC_VC_REQUEST_ERROR_CODE_CONTROL && cs != UVC_VC_VIDEO_POWER_MODE_CONTROL)
             goto inv_ctl;
         if (req == UVC_GET_INFO) {
@@ -873,9 +850,6 @@ void uvc_vc_setup(void) MS_NONBANKED
                 uvc_vc_stall(UVC_ERR_OUT_OF_RANGE);
             return;
         }
-
-        if (setup.wLength == 0U)
-            goto inv_req;
 
         if (req == UVC_GET_LEN) {
             if (setup.wLength < 2U)
@@ -967,9 +941,6 @@ void uvc_vc_setup(void) MS_NONBANKED
         return;
     }
 
-    if (setup.wLength == 0U)
-        goto inv_req;
-
     if (req == UVC_GET_INFO) {
         val8 = 0x03U;
         goto reply_u8;
@@ -977,33 +948,28 @@ void uvc_vc_setup(void) MS_NONBANKED
 
     switch (req) {
     case UVC_GET_CUR:
+    case UVC_GET_DEF:
+        {
+            uint8_t is_cur = (req == UVC_GET_CUR) ? 1U : 0U;
 #if MS_ASPECT_CAPABLE
-        if (idx == 5)
-            val16 = cfg_live.aspect_mode;
-        else
+            if (idx == 5)
+                val16 = (is_cur != 0U) ? cfg_live.aspect_mode : pu_aspect_def;
+            else
 #endif
-            val16 = (idx == 4) ? cfg_live.sharpness : pu_val[(uint8_t)idx];
+            if (idx == 4)
+                val16 = (is_cur != 0U) ? cfg_live.sharpness : pu_sharpness_def;
+            else
+                val16 = (is_cur != 0U) ? pu_val[(uint8_t)idx] : cfg_live.pu_def[(uint8_t)idx];
+        }
         break;
     case UVC_GET_MIN:
         val16 = UVC_PU_MIN;
         break;
     case UVC_GET_MAX:
-#if MS_ASPECT_CAPABLE
-        val16 = (idx == 5) ? 2U : (idx == 4) ? 1U : UVC_PU_MAX;
-#else
-        val16 = (idx == 4) ? 1U : UVC_PU_MAX;
-#endif
+        val16 = pu_max_tbl[(uint8_t)idx];
         break;
     case UVC_GET_RES:
         val16 = UVC_PU_RES;
-        break;
-    case UVC_GET_DEF:
-#if MS_ASPECT_CAPABLE
-        if (idx == 5)
-            val16 = pu_aspect_def;
-        else
-#endif
-            val16 = (idx == 4) ? pu_sharpness_def : cfg_live.pu_def[(uint8_t)idx];
         break;
     case UVC_GET_LEN:
         val16 = 2U;
@@ -1030,31 +996,28 @@ inv_ctl:
 
 void uvc_vc_out_complete(void) MS_NONBANKED
 {
-    __xdata uint8_t buf[2];
-    int8_t idx;
-    uint16_t val;
+    uint8_t err = UVC_ERR_OUT_OF_RANGE;
 
 #if MS_ENABLE_UVC_XU
-        if (setup.bRequest == UVC_SET_CUR && setup.wIndex_hi == UVC_VC_ENTITY_XU) {
+    if (setup.bRequest == UVC_SET_CUR && setup.wIndex_hi == UVC_VC_ENTITY_XU) {
         uint8_t cs = setup.wValue_hi;
         uint8_t xu_idx = (uint8_t)(cs - 1U);
         uint8_t maxv;
         uint8_t v;
-        uint8_t err = UVC_ERR_OUT_OF_RANGE;
 
         /* Setup stage already validated cs, wValue_lo, wLength==1, recovery, RO controls. */
         maxv = xu_max_tbl[xu_idx];
-        dma_read_xdata(DMA_EP0_OUT_BUF, buf, 1U);
-        v = buf[0];
+        dma_read_xdata(DMA_EP0_OUT_BUF, uvc_reply, 1U);
+        v = uvc_reply[0];
         if (cs <= UVC_XU_CFG_CONTROLS) {
             uint8_t ce = cfg_set_key_val(xu_key_tbl[xu_idx], v);
             if (ce != CFG_ERR_OK) {
                 if (ce == CFG_ERR_RECOVERY)
                     err = UVC_ERR_INVALID_REQUEST;
-                goto xu_stall;
+                goto vc_stall;
             }
         } else if (v > maxv) {
-            goto xu_stall;
+            goto vc_stall;
         } else if (cs == UVC_XU_CS_TX_PRIVACY) {
 #if MS_TX_CTRL_CAPABLE && MS_HAS_HDMI_TX
             tx_ctrl.tx_blank_en = (v & 0x01U) ? 1U : 0U;
@@ -1065,7 +1028,7 @@ void uvc_vc_out_complete(void) MS_NONBANKED
             tx_ctrl_dirty |= (TX_DIRTY_BLANK | TX_DIRTY_CAP);
 #elif MS_TX_CTRL_CAPABLE
             if ((v & (uint8_t)~0x04U) != 0U)
-                goto xu_stall;
+                goto vc_stall;
             tx_ctrl.cap_blank_en = (v & 0x04U) ? 1U : 0U;
             tx_ctrl_dirty |= TX_DIRTY_CAP;
 #endif
@@ -1080,7 +1043,7 @@ void uvc_vc_out_complete(void) MS_NONBANKED
         } else if (v != 0U) { /* UVC_XU_CS_NVS_CMD */
             if (nvs_pending_op != 0U) {
                 err = UVC_ERR_NOT_READY;
-                goto xu_stall;
+                goto vc_stall;
             }
             nvs_last_err = NVS_ERR_OK;
             nvs_state = NVS_STATE_PENDING;
@@ -1088,48 +1051,47 @@ void uvc_vc_out_complete(void) MS_NONBANKED
         }
         vc_error = UVC_ERR_NO_ERROR;
         return;
-    xu_stall:
-        uvc_vc_stall(err);
-        return;
     }
 #endif
 
     if (setup.bRequest != UVC_SET_CUR || setup.wIndex_hi != UVC_VC_ENTITY_PU
         || setup.wLength != 2U) {
-        uvc_vc_stall(UVC_ERR_INVALID_REQUEST);
-        return;
+        err = UVC_ERR_INVALID_REQUEST;
+        goto vc_stall;
     }
 
-    idx = pu_selector_index(setup.wValue_hi);
-    if (idx < 0) {
-        uvc_vc_stall(UVC_ERR_INVALID_CONTROL);
-        return;
-    }
+    {
+        int8_t idx = pu_selector_index(setup.wValue_hi);
+        uint16_t val;
 
-    dma_read_xdata(DMA_EP0_OUT_BUF, buf, 2U);
-    val = get_le16_x(buf);
+        if (idx < 0) {
+            err = UVC_ERR_INVALID_CONTROL;
+            goto vc_stall;
+        }
+
+        dma_read_xdata(DMA_EP0_OUT_BUF, uvc_reply, 2U);
+        val = *(const __xdata uint16_t *)uvc_reply;
+        if (val > pu_max_tbl[(uint8_t)idx])
+            goto vc_stall;
+
+        if (idx == 4) {
+            cfg_live.sharpness = (uint8_t)val;
+            cfg_dirty |= CFG_DIRTY_SHARPNESS;
 #if MS_ASPECT_CAPABLE
-    if (val > ((idx == 5) ? 2U : (idx == 4) ? 1U : UVC_PU_MAX)) {
-#else
-    if (val > ((idx == 4) ? 1U : UVC_PU_MAX)) {
+        } else if (idx == 5) {
+            cfg_live.aspect_mode = (uint8_t)val;
+            cfg_dirty2 |= CFG_DIRTY2_ASPECT;
 #endif
-        uvc_vc_stall(UVC_ERR_OUT_OF_RANGE);
+        } else {
+            pu_val[(uint8_t)idx] = (uint8_t)val;
+            pu_dirty |= (uint8_t)(1U << (uint8_t)idx);
+        }
+        vc_error = UVC_ERR_NO_ERROR;
         return;
     }
 
-    if (idx == 4) {
-        cfg_live.sharpness = (uint8_t)val;
-        cfg_dirty |= CFG_DIRTY_SHARPNESS;
-#if MS_ASPECT_CAPABLE
-    } else if (idx == 5) {
-        cfg_live.aspect_mode = (uint8_t)val;
-        cfg_dirty2 |= CFG_DIRTY2_ASPECT;
-#endif
-    } else {
-        pu_val[(uint8_t)idx] = (uint8_t)val;
-        pu_dirty |= (uint8_t)(1U << (uint8_t)idx);
-    }
-    vc_error = UVC_ERR_NO_ERROR;
+vc_stall:
+    uvc_vc_stall(err);
 }
 
 void uvc_vs_setup(void) MS_NONBANKED
@@ -1138,6 +1100,7 @@ void uvc_vs_setup(void) MS_NONBANKED
     uint8_t req = setup.bRequest;
     uint8_t fmt;
     uint8_t frame;
+    uint8_t rlen = UVC_PROBE_LEN;
 
     if (uvc_req_valid(req) == 0U)
         goto vs_inv_req;
@@ -1146,14 +1109,15 @@ void uvc_vs_setup(void) MS_NONBANKED
         goto vs_inv_ctl;
 
     if (cs == UVC_VS_STREAM_ERROR_CODE_CONTROL) {
-        if (setup.wLength >= 1U) {
-            if (req == UVC_GET_CUR || req == UVC_GET_INFO) {
-                uvc_reply[0] = (req == UVC_GET_CUR) ? vs_error : 0x01U;
-                if (req == UVC_GET_CUR)
-                    vs_error = UVC_ERR_NO_ERROR;
-                uvc_send_reply(1U);
-                return;
+        if (setup.wLength >= 1U && (req == UVC_GET_CUR || req == UVC_GET_INFO)) {
+            if (req == UVC_GET_CUR) {
+                uvc_reply[0] = vs_error;
+                vs_error = UVC_ERR_NO_ERROR;
+            } else {
+                uvc_reply[0] = 0x01U;
             }
+            uvc_send_reply(1U);
+            return;
         }
         goto vs_inv_req;
     }
@@ -1171,17 +1135,15 @@ void uvc_vs_setup(void) MS_NONBANKED
         goto vs_inv_req;
 
     if (req == UVC_GET_LEN) {
-        put_le16_x(uvc_reply, UVC_PROBE_LEN);
-        vs_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(2U);
-        return;
+        *(__xdata uint16_t *)uvc_reply = UVC_PROBE_LEN;
+        rlen = 2U;
+        goto reply_probe;
     }
 
     if (req == UVC_GET_INFO) {
         uvc_reply[0] = 0x03U;
-        vs_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(1U);
-        return;
+        rlen = 1U;
+        goto reply_probe;
     }
 
     if (req == UVC_GET_CUR) {
@@ -1190,20 +1152,19 @@ void uvc_vs_setup(void) MS_NONBANKED
     }
 
     /* Serve GET_MIN/GET_MAX/GET_DEF for both VS_PROBE and VS_COMMIT (host compatibility). */
-    fmt = vs_probe[2];
-    if (fmt < 1U || fmt > UVC_NUM_FORMATS)
-        fmt = UVC_FMT_YUY2;
-    frame = vs_probe[3];
-    if (frame < 1U || frame > vs_max_frame(dwc.speed, fmt))
-        frame = 1U;
+    vs_fmt_tmp = vs_probe[2];
+    vs_frm_tmp = vs_probe[3];
+    vs_clamp_fmt_frame();
+    fmt = vs_fmt_tmp;
+    frame = vs_frm_tmp;
 
     if (req == UVC_GET_MIN || req == UVC_GET_MAX) {
+        uint8_t is_max = (req == UVC_GET_MAX) ? 1U : 0U;
         uvc_copy_probe(uvc_reply, vs_probe);
         uvc_put_le32_reply(4U,
-                           vs_iv_tbl[(req == UVC_GET_MIN) ? vs_min_idx(dwc.speed, fmt, frame)
-                                                          : vs_max_idx(dwc.speed, fmt, frame)]);
-        put_le16_x(&uvc_reply[14],
-                   (fmt == UVC_FMT_MJPEG && req == UVC_GET_MAX) ? 10000U : 0U);
+                           vs_iv_tbl[vs_bound_idx(fmt, frame, is_max)]);
+        *(__xdata uint16_t *)&uvc_reply[14] =
+            (fmt == UVC_FMT_MJPEG && is_max != 0U) ? 10000U : 0U;
         goto reply_probe;
     }
 
@@ -1218,7 +1179,7 @@ void uvc_vs_setup(void) MS_NONBANKED
         vs_build_default(dwc.speed);
     reply_probe:
         vs_error = UVC_ERR_NO_ERROR;
-        uvc_send_reply(UVC_PROBE_LEN);
+        uvc_send_reply(rlen);
         return;
     }
 
@@ -1252,14 +1213,13 @@ void uvc_vs_out_complete(void) MS_NONBANKED
         cur_frame = vs_commit[3];
         stream_fps = vs_interval_to_fps(vs_commit[5], vs_commit[6]);
         if (cur_format == UVC_FMT_MJPEG) {
-            qual = get_le16_x(&vs_commit[14]);
+            qual = *(const __xdata uint16_t *)&vs_commit[14];
             uvc_qtab_req = vs_quality_to_qrow(qual);
         }
         vs_dirty = 1U;
 
         if (uvc_want_stream() != 0U
             && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_ENABLED) != 0U) {
-#if MS_IS_S_SERIES
             if (stream_live != 0U
                 && (dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED) != 0U) {
                 uvc_stream_stop_ep7();
@@ -1270,13 +1230,8 @@ void uvc_vs_out_complete(void) MS_NONBANKED
             } else {
                 /* EP7 already primed by uvc_on_ep7_clear_halt() (stream_live == 0):
                  * refresh TRB buffers to active header without another ENDTRANSFER. */
-                dma_write32(DMA_VIDEO_A, UVC_HDR_ACTIVE);
-                dma_write32(DMA_VIDEO_B, UVC_HDR_ACTIVE);
+                uvc_stream_init_hdrs(UVC_HDR_ACTIVE);
             }
-#else
-            if (!(dwc.eps[DWC3_EP_VIDEO_IN].flags & DWC3_EP_TRANSFER_STARTED))
-                uvc_stream_start(0U);
-#endif
         }
     }
 

@@ -73,6 +73,10 @@
 #define REG_RX_WIN2_START       0xF594U
 #define REG_RX_WIDTH_A          0xF597U
 #define REG_RX_WIDTH_B          0xF599U
+#if MS_IS_S_SERIES
+#define REG_RX_RD_ROW_OFS       0xF59CU
+#define REG_RX_RD_WORD_OFS      0xF59EU
+#endif
 #define REG_RX_F5A4             0xF5A4U
 #define REG_RX_WIN3_START       0xF5A5U
 #define REG_RX_WIN3_END         0xF5A8U
@@ -95,6 +99,8 @@
 #define REG_S_MJPEG_SDRAM_BASE  0xF860U
 #define REG_S_NV12_UV_SDRAM     0xFE80U
 #define REG_S_NV12_UV_FE82      0xFE82U
+#define REG_S_NV12_UV_RD_ROW_OFS  0xFE9CU
+#define REG_S_NV12_UV_RD_WORD_OFS 0xFE9EU
 #endif
 
 /* MJPEG encoder MMIO (non-S: 0xF800, S-series: 0xFE00 8-slice) */

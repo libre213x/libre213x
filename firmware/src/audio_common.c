@@ -90,7 +90,8 @@ void audio_mute_update(void)
                                       || cap_priv_mute != 0U
                                       || dwc.dev_asleep != 0U) ? 1U : 0U;
 #if MS_IS_S_SERIES && MS_UAC_OUT
-    uint8_t out_muted = (host_aud_out_mute != 0U || dwc.dev_asleep != 0U) ? 1U : 0U;
+    uint8_t out_muted = (host_aud_out_mute != 0U || alt_aud_out == 0U
+                         || dwc.dev_asleep != 0U) ? 1U : 0U;
 
     /* Keep REG_AUD_CTRL[2] driven by UAC capture mute state (never defeated by
      * alt_aud_out), and drive 0xD09D (UAC_MUTE) solely from UAC OUT playback mute. */
@@ -189,10 +190,11 @@ static void audio_spdif_pad_set(uint8_t val) MS_SAMEBANK
 }
 #endif
 
+static __bit aud_saved_ea;
+
 void audio_spdif_i2s_apply(uint8_t iec_fs)
 {
     uint8_t i;
-    uint8_t saved_ea;
     uint8_t ratio_reg = 0x20U;
     uint16_t cnt = 0x3C00U;
 
@@ -208,7 +210,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
     }
 
     /* Keep S/PDIF ([4:1]) and I2S ([10:5]) enabled in HDMI RX audio output control. */
-    if ((hdmi_rx_read32(RX_ASAO_CTRL) & (0x3FFUL << 1)) != 0UL)
+    if (((uint16_t)hdmi_rx_read32(RX_ASAO_CTRL) & 0x07FEU) != 0U)
         hdmi_rx_clear_bits32(RX_ASAO_CTRL, (0x3FFUL << 1));
 
     /* 0xD090..0xD0AC serial port bring-up; leave 0xD097..0xD09A at silicon reset 10 32 54 76. */
@@ -216,7 +218,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
 
     /* Reset pulse on 0xF00C[5] around 0xF004[5] and ASP_CTRL (reset 0x01 -> active 0x02).
      * Bracket REG_SYS_F00C/F004 RMWs with EA=0 so usb_isr uvc_s_video_park_isr() never races. */
-    saved_ea = EA ? 1U : 0U;
+    aud_saved_ea = EA;
 #if MS_IS_S_SERIES
     {
         uint8_t f00c5;
@@ -225,30 +227,26 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
         f00c5 = XBYTE[REG_SYS_F00C] & 0x20U;
         XBYTE[REG_SYS_F00C] &= (uint8_t)~0x20U;
         XBYTE[REG_SYS_F004] |= 0x20U;
-        if (saved_ea != 0U)
-            EA = 1;
+        EA = aud_saved_ea;
         reg_apply_seq(asp_enable_seq, REG_SEQ_LEN(asp_enable_seq));
         reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
         XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
         EA = 0;
         if (f00c5 != 0U && video_running != 0U)
             XBYTE[REG_SYS_F00C]  |= 0x20U;
-        if (saved_ea != 0U)
-            EA = 1;
+        EA = aud_saved_ea;
     }
 #else
     EA = 0;
     XBYTE[REG_SYS_F00C] &= (uint8_t)~0x20U;
     XBYTE[REG_SYS_F004] |= 0x20U;
-    if (saved_ea != 0U)
-        EA = 1;
+    EA = aud_saved_ea;
     reg_apply_seq(asp_enable_seq, REG_SEQ_LEN(asp_enable_seq));
     reg_write_le16(REG_ASP_MCLK_BY_800, cnt);
     XBYTE[REG_ASP_MCLK_RATIO] = ratio_reg;
     EA = 0;
     XBYTE[REG_SYS_F00C]      |= 0x20U;
-    if (saved_ea != 0U)
-        EA = 1;
+    EA = aud_saved_ea;
     XBYTE[REG_ASP_D09C]      |= 0x08U;
 #endif
 
@@ -260,8 +258,7 @@ void audio_spdif_i2s_apply(uint8_t iec_fs)
 #endif
         EA = 0;
         XBYTE[REG_PIN_MUX] = (XBYTE[REG_PIN_MUX] & (uint8_t)~clr_mask) | 0x10U;
-        if (saved_ea != 0U)
-            EA = 1;
+        EA = aud_saved_ea;
     }
 
 #if MS_SPDIF_PAD_MASK != 0
@@ -300,7 +297,7 @@ void audio_init(void)
     aud_non_pcm = 0U;
     audio_watchdog_reset();
     audio_mute_update();
-#if !MS_IS_S_SERIES && MS_SPDIF_CAPABLE
+#if MS_SPDIF_CAPABLE
 #if MS_HAS_EXT_CODEC
     audio_spdif_i2s_apply(IEC958_FS_48000);
 #else
@@ -340,7 +337,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         aud_fs_100hz = 0U;
     } else {
         fs_calc = ((((uint32_t)tmds_10khz * 100UL) >> 7) * aud_acr_n) / aud_acr_cts;
-        aud_fs_100hz = (fs_calc > 0xFFFFUL) ? 0xFFFFU : (uint16_t)fs_calc;
+        aud_fs_100hz = ((uint16_t)(fs_calc >> 16) != 0U) ? 0xFFFFU : (uint16_t)fs_calc;
     }
 
     /* Suppress spurious RX_IRQ_PKT_N_CHG resets when N did not change and ACR is locked. */
@@ -361,7 +358,7 @@ uint8_t hdmi_rx_audio_config(uint16_t tmds_10khz, uint8_t force)
         prev_aud_acr_n = 0UL;
         aud_fs_100hz = 480U;
     } else {
-        wide = ((aud_acr_n * 202UL) < (aud_acr_cts * 100UL)) ? 1U : 0U;
+        wide = (aud_acr_n < ((aud_acr_cts * 50UL + 100UL) / 101UL)) ? 1U : 0U;
         /* Update 0xF062[4] = !wide while strictly preserving bit 7 (EDID_GATE). */
         if (wide == 0U)
             XBYTE[REG_EDID_GATE] |= 0x10U;

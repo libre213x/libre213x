@@ -507,8 +507,8 @@ void audio_codec_hw_init(void) MS_SAMEBANK
     codec_retry_ticks = 0U;
     /* CJC8988 power/POR can lag cold USB plug-in (stock waits 500 ms before init). */
     codec_retry_left = CODEC_RETRY_MAX;
-    /* Bring up ASP I2S MCLK/BCLK/LRCK; audio_codec_init() runs in main() after spi_init(). */
-    audio_spdif_i2s_apply(IEC958_FS_48000);
+    /* ASP I2S MCLK/BCLK/LRCK starts in audio_init() after AUPLL config;
+     * audio_codec_init() runs in main() after spi_init(). */
     XBYTE[REG_AUD_MCLK_D2A1] &= (uint8_t)~0x04U;
 }
 
@@ -578,6 +578,7 @@ void audio_codec_init(void)
             mixer_dirty |= MIXER_DIRTY_MIC;
         if (mixer_state.hp_vol != MIXER_DEF_HP_VOL
             || mixer_state.hp_mute != 0U
+            || aud_non_pcm != 0U
 #if MS_UAC_OUT
             || host_aud_out_mute != 0U
 #endif

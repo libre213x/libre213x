@@ -122,9 +122,9 @@ enum uvc_frame_limits {
     UVC_SS_FRAMES_RGB24 = 7,
     UVC_NUM_FRAMES      = 6,
 #else
-    UVC_MAX_FRAMES      = 6,
-    UVC_SS_FRAMES_YUY2  = 6,
-    UVC_NUM_FRAMES      = 5,
+    UVC_MAX_FRAMES      = 7,
+    UVC_SS_FRAMES_YUY2  = 7,
+    UVC_NUM_FRAMES      = 6,
 #endif
     UVC_PROBE_LEN       = 26,
     UVC_PROBE_MAX_LEN   = 48,
@@ -142,10 +142,8 @@ extern volatile __xdata uint8_t stream_live;
 extern volatile __xdata uint8_t pu_dirty;
 extern volatile __xdata uint8_t vs_dirty;
 extern __xdata uint8_t video_running;
-#if MS_IS_S_SERIES
 extern volatile __xdata uint8_t video_stop_pending;
 extern volatile __xdata uint8_t video_restarting;
-#endif
 extern __xdata uint8_t cur_format;
 extern __xdata uint8_t cur_frame;
 extern __xdata uint8_t stream_fps;
@@ -172,9 +170,7 @@ void uvc_vs_setup(void) MS_NONBANKED;
 void uvc_vs_out_complete(void) MS_NONBANKED;
 
 void uvc_stream_start(uint8_t halted_hdr) MS_NONBANKED;
-#if MS_IS_S_SERIES
 void uvc_stream_arm_hw(void) MS_NONBANKED;
-#endif
 void uvc_stream_arm(void) MS_NONBANKED;
 void uvc_stream_stop_ep7(void) MS_NONBANKED;
 void uvc_on_ep7_clear_halt(void) MS_NONBANKED;
