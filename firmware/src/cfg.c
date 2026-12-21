@@ -50,6 +50,11 @@ enum cfg_key_flag {
 #else
 #define CFG_SPDIF_FLAGS         CFG_KF_UNSUP
 #endif
+#if MS_HAS_HDMI_TX
+#define CFG_EDID_FLAGS          0U
+#else
+#define CFG_EDID_FLAGS          CFG_KF_UNSUP
+#endif
 #if MS_ASPECT_CAPABLE
 #define CFG_ASPECT_FLAGS        CFG_KF_DIRTY2
 #else
@@ -100,7 +105,7 @@ static const __code uint8_t cfg_policy_flags[MS_CFG_POLICY_COUNT] = {
     0U,
     0U,
     CFG_SPDIF_FLAGS,
-    0U,
+    CFG_EDID_FLAGS,
     CFG_KF_PU,
     CFG_KF_PU,
     CFG_KF_PU,
@@ -277,7 +282,7 @@ static const __code uint8_t tx_param_dirty[12] = {
     TX_DIRTY_MODE,
     TX_DIRTY_AUD_SRC,
     TX_DIRTY_AUD_VOL,
-    TX_DIRTY_AUD_VOL | TX_DIRTY_BLANK,
+    TX_DIRTY_AUD_VOL | TX_DIRTY_BLANK | TX_DIRTY_CAP,
     0U,
     TX_DIRTY_CAP,
     TX_DIRTY_CAP,
@@ -384,13 +389,16 @@ static uint8_t cfg_tx_ctrl_exec(void) MS_NONBANKED
         mx = tx_param_max[arg0];
         if (arg1 > mx)
             return CFG_ERR_RANGE;
+#if !MS_IS_S_SERIES
+        if (arg0 == TX_PARAM_BLANK_OPTS && (arg1 & TX_BLANK_OPT_P21_BTN) != 0U)
+            return CFG_ERR_UNSUPPORTED;
+#endif
 #if !MS_HAS_HDMI_TX
         if (arg0 != TX_PARAM_BLANK_OPTS && arg0 != TX_PARAM_CAP_PATTERN
             && arg0 != TX_PARAM_CAP_BLANK)
             return CFG_ERR_UNSUPPORTED;
 #elif !MS_IS_S_SERIES
-        if (arg0 == TX_PARAM_AUD_SRC
-            || (arg0 == TX_PARAM_VSIF_MODE && arg1 == TX_VSIF_PASSTHROUGH))
+        if (arg0 == TX_PARAM_AUD_SRC)
             return CFG_ERR_UNSUPPORTED;
 #endif
         cfg_rep[3] = arg1;

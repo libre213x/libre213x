@@ -206,7 +206,7 @@ static uint16_t nvs_crc16(void) MS_SAMEBANK
 
 #if MS_TX_CTRL_CAPABLE
 static const __code uint8_t nvs_tx_max[TX_CTRL_NVS_LEN] = {
-    7U, 255U, 255U, 255U, 0x3FU, 3U, 255U, 3U, TX_CAP_PAT_MAX
+    MS_IS_S_SERIES ? 7U : 3U, 255U, 255U, 255U, 0x3FU, 3U, 255U, 3U, TX_CAP_PAT_MAX
 };
 #endif
 
@@ -296,6 +296,9 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
 #if !MS_SPDIF_CAPABLE
         cfg_live.spdif_out_mode = 0U;
 #endif
+#if !MS_HAS_HDMI_TX
+        cfg_live.edid_mode = 0U;
+#endif
 #if !MS_ASPECT_CAPABLE
         cfg_live.aspect_mode = 0U;
 #endif
@@ -329,10 +332,6 @@ static void nvs_apply_best_record(void) MS_SAMEBANK
         xcopy((volatile __xdata uint8_t *)&tx_ctrl, nvs_tx_buf, TX_CTRL_NVS_LEN);
 #if !MS_TX_AUD_SRC_CAPABLE
         tx_ctrl.aud_src = 0U;
-#endif
-#if !MS_IS_S_SERIES
-        if ((uint8_t)((tx_ctrl.mode_flags >> TX_MODE_VSIF_SHIFT) & 0x03U) == TX_VSIF_PASSTHROUGH)
-            tx_ctrl.mode_flags &= (uint8_t)~TX_MODE_VSIF_MASK;
 #endif
         /* Transient blank/avmute MUST always boot cleared (0). */
         tx_ctrl.tx_blank_en = 0U;

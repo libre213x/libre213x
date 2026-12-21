@@ -133,10 +133,8 @@ uint8_t usb_disconnecting(void) MS_NONBANKED
 {
     if (reenum_pending)
         return 1U;
-#if MS_IS_S_SERIES
     if (cold_reset_pending != 0U)
         return 1U;
-#endif
     return 0U;
 }
 
@@ -286,7 +284,9 @@ void usb_descriptors_init(void)
 
     if (cfg_has_serial_override() != 0U) {
         xcopy(serial_tmp, cfg_live.serial_override, 8U);
-    } else {
+        fill_utf16_serial(8U, 0U);
+        return;
+    }
 #if MS_IS_S_SERIES
     /* Read-only 16-byte ASCII decimal serial at 0x018040; fallback if blank/non-digit. */
     spi_read(FLASH_SERIAL_ADDR, 16U, serial_tmp);
@@ -338,9 +338,13 @@ void usb_descriptors_init(void)
 #else
     /* Read-only 8-byte serial at 0x00FC40; fallback to SPI UID (when enabled), then fixed string. */
     spi_read(FLASH_SERIAL_ADDR, 8U, serial_tmp);
-    if (serial_tmp[0] != 0xFFU) {
+    for (i = 0U; i < 8U; i++) {
+        if (serial_tmp[i] > 9U)
+            break;
+    }
+    if (i == 8U) {
         for (i = 0U; i < 8U; i++)
-            serial_tmp[i] = (uint8_t)((serial_tmp[i] % 10U) + '0');
+            serial_tmp[i] = (uint8_t)(serial_tmp[i] + '0');
 #if MS_ENABLE_SPI_UID
     } else if ((i = spi_read_uid(serial_tmp)) != 0U) {
         uint8_t nchars = (uint8_t)(i << 1);
@@ -359,12 +363,7 @@ void usb_descriptors_init(void)
         xcopy(serial_tmp, STR_SERIAL_FALLBACK, 8U);
     }
 #endif
-    }
-#if MS_IS_S_SERIES
-    fill_utf16_serial(8U, (all_digits != 0U || cfg_has_serial_override() != 0U) ? 0U : 1U);
-#else
     fill_utf16_serial(8U, 1U);
-#endif
 }
 #endif /* !MS_BANKED */
 

@@ -304,9 +304,9 @@ if build_firmware
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
   fw_bank0_v2_srcs = ['board_init', 'video_common', 'video_v2', 'scaler_v2', 'mjpeg', 'cfg_nvs']
-  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3', 'cfg_nvs']
+  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3']
   fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
-  fw_bank1_v3_srcs = ['board_init', 'dwc3_init', 'hdmi_rx', 'edid', 'audio_common', 'audio_v3', 'testgen', 'mjpeg']
+  fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'audio_common', 'audio_v3', 'testgen', 'cfg_nvs']
 
   if build_host
     ms213x_test_env = {'MS213XTOOL': ms213x_bin_path, 'MS213X': ms213x_bin_path}
@@ -353,7 +353,7 @@ if build_firmware
     'ms2131s-6ch': {
       'target': 'ms2131s', 'banked': 1, 's_series': 1, 'hdmi_tx': 1, 'ext_codec': 1,
       'pid': '0x2133U', 'cpu_mhz': '48U', 'qtab_zigzag': 1,
-      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 1, 'uac_6ch': 1,
+      'nosig': 0, 'raw_bypass': 0, 'spdif': 0, 'xu': 1, 'osd': 1, 'uac_6ch': 1, 'uac_out': 1,
       'default_policy': false, 'base_desc': false,
     },
     'ms2131s-hud': {
@@ -645,8 +645,9 @@ raise SystemExit(subprocess.call(link_cmd + resolved))
     bank1_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'BANK1_CONST'] : []
     bank1_home_const_flags = v_banked ? ['--codeseg', 'BANK1', '--constseg', 'CONST'] : []
 
+    base_srcs = v_s_series ? ['main', 'board', 'reg_ops', 'board_init', 'mjpeg', 'edid'] : ['main', 'board', 'reg_ops']
     tu_groups = [
-      ['base', ['main', 'board', 'reg_ops'], []],
+      ['base', base_srcs, []],
       ['isr', isr_srcs, ['--nooverlay']],
       ['b0', bank0_srcs, bank0_flags],
       ['b1', bank1_srcs, bank1_flags],
@@ -780,9 +781,19 @@ shutil.copyfile(src, out_asm)
 
     crt_rel = crt_objs[v_plan['crt_stem']]
     base_keys = v_plan['base']
-    main_obj = compiled_objs[base_keys[0]]
-    board_obj = compiled_objs[base_keys[1]]
-    reg_ops_obj = compiled_objs[base_keys[2]]
+    base_rels = []
+    foreach k : base_keys
+      base_rels += [compiled_objs[k][0]]
+    endforeach
+    main_rel = base_rels[0]
+    base_tail_rels = []
+    base_idx = 0
+    foreach r : base_rels
+      if base_idx > 0
+        base_tail_rels += [r]
+      endif
+      base_idx += 1
+    endforeach
 
     isr_rels = []
     foreach k : v_plan['isr']
@@ -807,7 +818,7 @@ shutil.copyfile(src, out_asm)
       # Link crt_ms213x.rel first so DPTR-only startup overrides mcs51.lib.
       v_link_target = custom_target(
         'fw-' + vname + '-link',
-        input: [crt_rel, main_obj[0], board_obj[0], reg_ops_obj[0]] + bank0_rels + bank1_rels + isr_rels,
+        input: [crt_rel] + base_rels + bank0_rels + bank1_rels + isr_rels,
         output: [vname + '.ihx', vname + '.map', vname + '.mem'],
         command: [
           py3, '-c', fw_link_py, v_prefix,
@@ -815,6 +826,7 @@ shutil.copyfile(src, out_asm)
           '--iram-size', '256',
           '--xram-loc', '0x0000', '--xram-size', '0x1F00',
           '--code-loc', '0x0000', '--code-size', '0xFC00',
+          '-Wl-bCOLD_RST=0xFBE6',
           '--norestartseqatomics', '--Werror',
           '-o', '@OUTPUT0@',
           '--objs', '@INPUT@',
@@ -845,7 +857,7 @@ shutil.copyfile(src, out_asm)
       # main.rel MUST precede crt_ms213xs.rel so __interrupt_vect stays at C:0x0000..0x001D.
       v_link_target = custom_target(
         'fw-' + vname + '-link',
-        input: [main_obj[0], crt_rel, board_obj[0], reg_ops_obj[0]] + isr_rels + bank0_rels + bank1_rels,
+        input: [main_rel, crt_rel] + base_tail_rels + isr_rels + bank0_rels + bank1_rels,
         output: [vname + '.ihx', vname + '.map'],
         command: [
           py3, '-c', fw_link_py, v_prefix,

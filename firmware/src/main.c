@@ -59,6 +59,7 @@ void usb_pulloff_wait(void) MS_NONBANKED
 
 #if MS_IS_S_SERIES
 extern void crt_bank0_select(void) MS_NONBANKED;
+#endif
 extern void crt_cold_reset_handoff(void) MS_NONBANKED;
 
 static const __code struct reg8_op cold_quiesce_seq[] = {
@@ -88,24 +89,32 @@ static void chip_cold_reset(void) MS_NONBANKED
     /* Quiesce dirty XDATA/MMIO peripherals that survive 8051 core-only reset. */
     TR0 = 0;
     TR1 = 0;
+    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) and flush stale RX FIFO
      * bytes (SPIM_CFG bit 6 toggle + 4x SPIM_DATA drain) before Mask ROM 0x03. */
+#if MS_IS_S_SERIES
     SFR_8E = 0x01U;
+#endif
     spi_init();
     P2_2 = 1;
     delay_units(5U);
 
-    reg_apply_seq(cold_quiesce_seq, REG_SEQ_LEN(cold_quiesce_seq));
+#if MS_IS_S_SERIES
     /* Zero-gap atomic Mask ROM handoff from high HOME (COLD_RST >= 0x6000)
      * so SFR_FA = 0 never remaps Mask ROM over the running PC before SFR_FE = 1. */
     crt_bank0_select();
     crt_cold_reset_handoff();
+#else
+    /* Hold DWC3 + USB PHY in hardware reset (matching POR 0xF00B[1:0]==0) across
+     * V2 0xFFFF=1 MCU reset and next boot's board_init_usb_pll() PLL1 re-lock. */
+    XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x03U;
+    crt_cold_reset_handoff();
+#endif
     for (;;) {
         NOP();
     }
 }
-#endif
 
 #if !MS_BANKED
 static void usb_reenumerate(void) MS_NONBANKED
@@ -127,12 +136,10 @@ static void usb_reenumerate(void) MS_NONBANKED
         dwc3_video_in_disable();
         dwc3_hid_in_disable();
         need_video_stop = (video_running != 0U) ? 1U : 0U;
-#if MS_IS_S_SERIES
         if (video_stop_pending != 0U) {
             video_stop_pending = 0U;
             need_video_stop = 1U;
         }
-#endif
         video_running = 0U;
         EA = 1;
 
@@ -238,10 +245,8 @@ void main(void)
     EA = 1;
 
     for (;;) {
-#if MS_IS_S_SERIES
         if (cold_reset_pending != 0U)
             chip_cold_reset();
-#endif
         if (reenum_pending) {
             usb_reenumerate();
             idle_dropped = 0;
@@ -312,12 +317,7 @@ void main(void)
 #endif
             }
             stream_state_sync();
-#if !MS_IS_S_SERIES
             video_housekeeping_poll();
-#else
-            if (cfg_live.low_latency != 0U)
-                video_housekeeping_poll();
-#endif
             overlay_task(now_tick);
 #if MS_DEMO_HOOKS
             demo_main_tick();

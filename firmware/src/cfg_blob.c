@@ -31,7 +31,7 @@ const __code struct ms_cfg_blob ms_cfg_default = {
         (uint8_t)MS_MJPEG_Q_DEFAULT,
         (uint8_t)MS_MJPEG_STOCK_VEHC,
         (MS_SPDIF_CAPABLE && (MS_SPDIF_OUT_DEFAULT != 0U)) ? 1U : 0U,
-        (uint8_t)MS_EDID_MODE_DEFAULT,
+        MS_HAS_HDMI_TX ? (uint8_t)MS_EDID_MODE_DEFAULT : 0U,
         {
             (uint8_t)MS_PU_DEF_BRIGHTNESS,
             (uint8_t)MS_PU_DEF_CONTRAST,
@@ -39,7 +39,7 @@ const __code struct ms_cfg_blob ms_cfg_default = {
             (uint8_t)MS_PU_DEF_SATURATION
         },
         { 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU },
-        (MS_ASPECT_CAPABLE && (MS_ASPECT_MODE_DEFAULT != 0U)) ? 1U : 0U,
+        MS_ASPECT_CAPABLE ? (uint8_t)MS_ASPECT_MODE_DEFAULT : 0U,
         (uint8_t)MS_DEINTERLACE_DEFAULT,
         (uint8_t)MS_RGB_LIMIT_DEFAULT,
         (uint8_t)MS_LOW_LATENCY_DEFAULT,

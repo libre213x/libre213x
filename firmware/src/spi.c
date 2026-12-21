@@ -382,6 +382,10 @@ uint8_t spi_read_uid(__xdata uint8_t *dst) MS_NONBANKED
         (void)spi_xfer_byte(0xFFU);
     } while (--i != 0U);
     P2_2 = 1;
+    NOP();
+    NOP();
+    NOP();
+    NOP();
 
     spi_set_addr24(0U, 0U);
     spi_cmd_addr(SPI_CMD_RDUID);

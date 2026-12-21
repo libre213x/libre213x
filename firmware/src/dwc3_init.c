@@ -108,6 +108,33 @@ static void dwc3_apply_seq(const __code struct dwc3_reg_op *op, uint8_t n) MS_SA
     }
 }
 
+static void dwc3_ack_evts(void) MS_SAMEBANK
+{
+    uint16_t pending = (uint16_t)dwc3_read32(DWC3_GEVNTCOUNT0);
+
+    if (pending != 0U) {
+        dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
+        dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
+    }
+}
+
+static void dwc3_wait_halt(uint8_t want_halted) MS_SAMEBANK
+{
+    uint16_t retries;
+    uint8_t halted;
+
+    for (retries = 500U; retries > 0U; retries--) {
+        halted = ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) != 0UL) ? 1U : 0U;
+        if (halted == want_halted)
+            break;
+        if (want_halted != 0U) {
+            /* Ack any late events so GEVNTCOUNT0 > 0 never blocks DEVCTRLHLT. */
+            dwc3_ack_evts();
+        }
+        delay_units(1U);
+    }
+}
+
 uint8_t dwc3_init(void)
 {
     uint16_t retries;
@@ -159,10 +186,7 @@ uint8_t dwc3_init(void)
     dwc3_apply_seq(dwc3_pre_run_ops, REG_SEQ_LEN(dwc3_pre_run_ops));
 
     dwc3_apply_seq(&dwc3_run_op, 1U);
-    for (retries = 5000U; retries > 0U; retries--) {
-        if ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) == 0UL)
-            break;
-    }
+    dwc3_wait_halt(0U);
 
     reg_apply_seq(dwc3_s_tail_seq, REG_SEQ_LEN(dwc3_s_tail_seq));
 
@@ -366,19 +390,8 @@ void usb_descriptors_init(void)
     }
 }
 
-static void dwc3_ack_evts(void) MS_SAMEBANK
-{
-    uint16_t pending = (uint16_t)dwc3_read32(DWC3_GEVNTCOUNT0);
-
-    if (pending != 0U) {
-        dwc3_write32(DWC3_GEVNTCOUNT0, 0x80000000UL | (uint32_t)pending);
-        dwc.evt_ofs = (uint8_t)((dwc.evt_ofs + pending) & 0xFCU);
-    }
-}
-
 void dwc3_disconnect(void)
 {
-    uint16_t retries;
     uint8_t need_settle = ((dwc.eps[DWC3_EP_AUDIO_IN].flags
 #if MS_IS_S_SERIES && MS_UAC_OUT
                             | dwc.eps[DWC3_EP_AUDIO_OUT].flags
@@ -391,12 +404,7 @@ void dwc3_disconnect(void)
         delay_units(200U);
     dwc3_ack_evts();
     dwc3_dctl_clr(DWC3_DCTL_RUN_STOP | DWC3_DCTL_KEEP_CONNECT);
-    for (retries = 500U; retries > 0U; retries--) {
-        if ((dwc3_read32(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) != 0UL)
-            break;
-        dwc3_ack_evts();
-        delay_units(1U);
-    }
+    dwc3_wait_halt(1U);
 }
 
 void usb_reenumerate(void)

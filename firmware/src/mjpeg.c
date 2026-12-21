@@ -145,12 +145,16 @@ void mjpeg_encoder_setup(uint16_t w, uint16_t h, uint8_t qrow)
     rows         = h >> 3;
     base_cols    = cols >> 3;
     mj_rem       = (uint8_t)(cols & 7U);
-    mj_blk_base  = (base_cols > 0U) ? (uint16_t)(base_cols * rows - 1U) : 0U;
-    mj_blk_plus1 = (uint16_t)((base_cols + 1U) * rows - 1U);
+    if (base_cols > 0U) {
+        mj_blk_base  = (uint16_t)(base_cols * rows - 1U);
+        mj_blk_plus1 = (uint16_t)(mj_blk_base + rows);
+    } else {
+        mj_blk_base  = 0U;
+        mj_blk_plus1 = (uint16_t)(rows - 1U);
+    }
 
     for (s = 0U; s < 8U; s++) {
-        sbase = (s == 0U) ? REG_MJPEG_FRAME_HEIGHT
-                          : (uint16_t)(REG_MJPEG_SLICE1_BASE + ((uint16_t)(s - 1U) << 3));
+        sbase = (uint16_t)(REG_MJPEG_BASE + (uint16_t)((s == 0U) ? 0x04U : (uint8_t)(0x28U + (uint8_t)(s << 3))));
         last_mcu = (s < mj_rem) ? mj_blk_plus1 : mj_blk_base;
         XBYTE[sbase]      = (uint8_t)(h >> 8);
         XBYTE[sbase + 1U] = (uint8_t)h;

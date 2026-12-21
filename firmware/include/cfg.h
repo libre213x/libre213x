@@ -43,7 +43,7 @@ enum ms_target_id {
 #define MS_SPDIF_CAPABLE        (MS_ENABLE_SPDIF_I2S_OUT && MS_HAS_HDMI_TX)
 
 /* Compile-time hardware aspect-ratio (pillarbox/letterbox) capability gate. */
-#define MS_ASPECT_CAPABLE       (!MS_IS_S_SERIES)
+#define MS_ASPECT_CAPABLE       (!MS_DEMO_HOOKS)
 
 /* Compile-time S-series hardware audio mixer + CJC8988 codec control gate. */
 #define MS_AUDIO_MIXER_CAPABLE  (MS_IS_S_SERIES && MS_HAS_EXT_CODEC)
@@ -91,13 +91,13 @@ enum ms_cap2_flag {
 
 #if MS_DEMO_HOOKS
 #define MS_CAP2_FLAGS_VAL ( \
-    (MS_IS_S_SERIES         ? MS_CAP2_COLD_RESET  : 0U) | \
+    MS_CAP2_COLD_RESET | \
     (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
     (MS_UAC_OUT_CAPABLE     ? MS_CAP2_UAC_OUT     : 0U)   \
 )
 #else
 #define MS_CAP2_FLAGS_VAL ( \
-    (MS_IS_S_SERIES         ? MS_CAP2_COLD_RESET  : 0U) | \
+    MS_CAP2_COLD_RESET | \
     MS_CAP2_TX_CTRL | \
     (MS_IS_S_SERIES         ? (MS_CAP2_TESTGEN | MS_CAP2_LIVE_OSD) : 0U) | \
     (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
