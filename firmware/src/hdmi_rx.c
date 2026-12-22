@@ -809,6 +809,10 @@ static uint8_t sdram_tap_train(void) MS_SAMEBANK
     XBYTE[REG_SDRAM_TAP] = (XBYTE[REG_SDRAM_TAP] & (uint8_t)~0x1FU)
                          | (uint8_t)((best_start + (best_run >> 1)) & (SDRAM_TAP_COUNT - 1U));
     sdram_tap_reset_pulse();
+#if MS_IS_S_SERIES
+    XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
+    delay_units(RX_READY_WAIT);
+#endif
     return 1U;
 }
 

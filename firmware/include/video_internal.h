@@ -28,6 +28,9 @@ uint8_t gl_poll_rx_edge(uint8_t armed) MS_SAMEBANK;
 #if MS_IS_S_SERIES
 uint8_t s_in_csc_val(void) MS_SAMEBANK;
 void s_otg_strobe_wait(void) MS_SAMEBANK;
+void s_cap_unhold_clk(uint8_t mjpeg_ring) MS_SAMEBANK;
+void s_sdram_win_disable_all(void) MS_SAMEBANK;
+void scaler_aspect_refill(void) MS_SAMEBANK;
 uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK;
 void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s) MS_SAMEBANK;
 #else

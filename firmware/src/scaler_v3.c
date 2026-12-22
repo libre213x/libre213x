@@ -52,9 +52,10 @@ static __xdata uint32_t sc_fill_cnt;
 static __xdata uint32_t sc_fill_data;
 static __xdata uint16_t sc_m_a;
 static __xdata uint16_t sc_m_b;
-static __xdata uint16_t sc_m_d;
 static __xdata uint16_t sc_y_rows;
 static __xdata uint16_t sc_pad_xw;
+static __xdata uint32_t sc_uv_addr;
+static __xdata uint32_t sc_uv_cnt;
 static volatile __xdata uint32_t sc_stride32;
 #endif
 static volatile __xdata uint16_t sc_out_vf;
@@ -147,7 +148,7 @@ static void s_sdram_win_disable(uint16_t base) MS_SAMEBANK
     XBYTE[base + 0x0BU] &= (uint8_t)~0xA0U;
 }
 
-static void s_sdram_win_disable_all(void) MS_SAMEBANK
+void s_sdram_win_disable_all(void) MS_SAMEBANK
 {
     s_sdram_win_disable(REG_S_MJPEG_SDRAM_BASE);
     s_sdram_win_disable(0xF580U);
@@ -223,34 +224,23 @@ static const __code uint8_t s_sc1_v0_tbl[5]   = { 0x30U, 0x00U, 0x00U, 0x40U, 0x
 static const __code uint8_t s_sc1_v1_tbl[5]   = { 0x00U, 0x00U, 0x00U, 0x08U, 0x10U };
 
 #if !MS_DEMO_HOOKS
-static void s_write_le32_x(uint16_t addr, uint32_t v) MS_SAMEBANK
-{
-    reg_write_le24(addr, v);
-    XBYTE[addr + 3U] = (uint8_t)(v >> 24);
-}
-
 static uint8_t s_vf_diff_le(uint16_t lim) MS_SAMEBANK
 {
-    uint16_t d = (sc_in_vf >= sc_out_vf) ? (uint16_t)(sc_in_vf - sc_out_vf)
-                                         : (uint16_t)(sc_out_vf - sc_in_vf);
-    return (d <= lim) ? 1U : 0U;
+    return ((uint16_t)(sc_in_vf - sc_out_vf + lim) <= (uint16_t)(lim << 1)) ? 1U : 0U;
 }
 
-static uint8_t s_lowlat_close(void) MS_SAMEBANK
+static uint8_t s_lowlat_match(uint8_t allow_2to1) MS_SAMEBANK
 {
-    return (cfg_live.low_latency != 0U && signal_present != 0U
-            && (in_timing.polarity & 1U) != 0U && s_vf_diff_le(150U) != 0U)
-         ? 1U : 0U;
-}
-
-static uint8_t s_lowlat_2to1(void) MS_SAMEBANK
-{
-    uint16_t ovf2 = sc_out_vf << 1;
-
-    return (cfg_live.low_latency != 0U && signal_present != 0U
-            && (in_timing.polarity & 1U) != 0U && sc_in_vf <= 6500U
-            && sc_in_vf >= (uint16_t)(sc_out_vf + (sc_out_vf >> 1))
-            && (uint16_t)(sc_in_vf - ovf2 + 150U) <= 300U) ? 1U : 0U;
+    if (cfg_live.low_latency == 0U || signal_present == 0U
+        || (in_timing.polarity & 1U) == 0U)
+        return 0U;
+    if (s_vf_diff_le(150U) != 0U)
+        return 1U;
+    if (allow_2to1 != 0U && sc_in_vf <= 6500U
+        && sc_in_vf >= (uint16_t)(sc_out_vf + (sc_out_vf >> 1))
+        && (uint16_t)(sc_in_vf - (uint16_t)(sc_out_vf << 1) + 150U) <= 300U)
+        return 1U;
+    return 0U;
 }
 
 static void s_mul_to_num32(uint16_t a, uint16_t b) MS_SAMEBANK
@@ -306,7 +296,7 @@ static void s_sdram_fill_run(void) MS_SAMEBANK
         return;
     reg_write_le24(REG_SDRAM_FILL_CNT_0, sc_fill_cnt);
     reg_write_le24(REG_SDRAM_FILL_ADDR_0, sc_fill_addr);
-    s_write_le32_x(REG_SDRAM_FILL_DATA_0, sc_fill_data);
+    xcopy(&XBYTE[REG_SDRAM_FILL_DATA_0], (const __xdata uint8_t *)&sc_fill_data, 4U);
     XBYTE[REG_SDRAM_FILL_CTRL]   = 0x03U;
     for (polls = 0U; polls < 250U; polls++) {
         if ((XBYTE[REG_SDRAM_FILL_CTRL] & 0x02U) == 0U)
@@ -345,12 +335,8 @@ static void s_set_rd_ofs(uint16_t row_addr, uint16_t rows, uint16_t xw) MS_SAMEB
 
 static void s_zero_rd_ofs(void) MS_SAMEBANK
 {
-    uint8_t i;
-
-    for (i = 0U; i < 4U; i++) {
-        XBYTE[REG_RX_RD_ROW_OFS + i] = 0U;
-        XBYTE[REG_S_NV12_UV_RD_ROW_OFS + i] = 0U;
-    }
+    xzero(&XBYTE[REG_RX_RD_ROW_OFS], 4U);
+    xzero(&XBYTE[REG_S_NV12_UV_RD_ROW_OFS], 4U);
 }
 
 static void s_compute_aspect_box(void) MS_SAMEBANK
@@ -448,57 +434,67 @@ static void s_prep_axis(uint8_t is_y) MS_SAMEBANK
     }
 }
 
+static void s_aspect_fill_sdram(void) MS_SAMEBANK
+{
+    uint8_t nv = (cur_format == UVC_FMT_NV12) ? 1U : 0U;
+
+    /* Padded YUY2, MJPEG, and RGB24 (S_ROUTE_RGB24_OVL) all store 4:2:2 YUY2 in SDRAM. */
+    sc_fill_data = (nv != 0U) ? 0x10101010UL : 0x80108010UL;
+    s_mul_to_num32(sc_y_rows, sc_stride);
+    sc_fill_cnt = sc_num32;
+    s_fill_2m_wrap();
+    if (nv != 0U) {
+        sc_fill_addr = sc_uv_addr;
+        sc_fill_cnt = sc_uv_cnt;
+        sc_fill_data = 0x80808080UL;
+        s_sdram_fill_run();
+    }
+}
+
+void scaler_aspect_refill(void) MS_SAMEBANK
+{
+    if (sc_aspect_pad == 0U || signal_present == 0U)
+        return;
+    XBYTE[REG_RX_F581] &= (uint8_t)~0x01U;
+    if (cur_format == UVC_FMT_NV12)
+        XBYTE[REG_S_NV12_UV_SDRAM + 0x01U] &= (uint8_t)~0x01U;
+    s_aspect_fill_sdram();
+    XBYTE[REG_RX_F581] |= 0x01U;
+    if (cur_format == UVC_FMT_NV12)
+        XBYTE[REG_S_NV12_UV_SDRAM + 0x01U] |= 0x01U;
+    spin2(40U);
+}
+
 static void s_aspect_sdram_apply(uint8_t is_nv12) MS_SAMEBANK
 {
     uint16_t uv_rows;
     uint16_t y1;
 
-    if (is_nv12 != 0U)
-        sc_pad_xw = sc_pad_sx >> 2;
-    else if (cur_format == UVC_FMT_RGB24)
-        sc_pad_xw = (uint16_t)((sc_pad_sx >> 2) * 3U);
-    else
-        sc_pad_xw = (uint16_t)(sc_pad_sx >> 1);
+    sc_pad_xw = (is_nv12 != 0U) ? (sc_pad_sx >> 2) : (sc_pad_sx >> 1);
 
     sc_stride32 = (uint32_t)sc_stride;
     s_set_rd_ofs(REG_RX_RD_ROW_OFS, sc_pad_sy, sc_pad_xw);
     sc_off_y = sc_fill_cnt;
+    sc_y_rows = (uint16_t)(sc2_in_h - sc_pad_sy);
 
     if (is_nv12 != 0U) {
         uint16_t pad_sy2 = sc_pad_sy >> 1;
 
-        sc_y_rows = (uint16_t)(sc2_in_h - sc_pad_sy);
         uv_rows = (uint16_t)((sc_y_rows + 1U) >> 1) + pad_sy2;
         y1 = (uint16_t)(sc_y_rows + 1U + ((sc_pad_xw != 0U) ? 1U : 0U));
 
         s_set_rd_ofs(REG_S_NV12_UV_RD_ROW_OFS, pad_sy2, sc_pad_xw);
-        sw_e1_ov = s_shl10_r(y1) - (uint32_t)sc_pad_xw;
-        sc_fill_data = 0x10101010UL;
-        if (s_aspect_fill_ready() != 0U) {
-            sc_fill_cnt = s_shl10_r(sc_y_rows);
-            s_fill_2m_wrap();
-            sc_fill_addr = sw_e1_ov;
-            sc_fill_cnt = s_shl10_r(uv_rows) + (uint32_t)sc_pad_xw;
-            sc_fill_data = 0x80808080UL;
-            s_sdram_fill_run();
-        }
-        sw_e1_ov -= 1UL;
+        sc_uv_addr = s_shl10_r(y1) - (uint32_t)sc_pad_xw;
+        sc_uv_cnt = s_shl10_r(uv_rows) + (uint32_t)sc_pad_xw;
+        if (s_aspect_fill_ready() != 0U)
+            s_aspect_fill_sdram();
+        sw_e1_ov = sc_uv_addr - 1UL;
         s_sdram_win_cfg(0U, 0U, 0x01U);
         sw_s1_ov = s_shl10_r((uint16_t)(y1 + pad_sy2));
         sw_e1_ov = s_shl10_r((uint16_t)(y1 + uv_rows)) - 1UL;
         s_sdram_win_cfg(1U, 0U, 0x03U);
-    } else {
-        sc_fill_data = 0x80108010UL;
-        if (cur_format == UVC_FMT_RGB24) {
-            sc_fill_data = 0x00000000UL;
-            if (cfg_live.rgb_limit == 2U)
-                sc_fill_data = 0x10101010UL;
-        }
-        if (s_aspect_fill_ready() != 0U) {
-            s_mul_to_num32(sc2_in_h, sc_stride);
-            sc_fill_cnt = sc_num32;
-            s_fill_2m_wrap();
-        }
+    } else if (s_aspect_fill_ready() != 0U) {
+        s_aspect_fill_sdram();
     }
 }
 
@@ -525,9 +521,10 @@ static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m) MS_SAMEBANK
     sc_num32 = (1000000UL / (uint32_t)fps) * 150UL;
     sc_den32 = (sc_num32 > 62500UL) ? (sc_num32 - 62500UL) : sc_num32;
 
-    s_write_le32_x(REG_S_MJPEG_TICK_BASE, sc_num32);
-    s_write_le32_x(REG_S_MJPEG_TICK_MARGIN, 62500UL);
-    s_write_le32_x(REG_S_MJPEG_TICK_ACT, sc_den32);
+    xcopy(&XBYTE[REG_S_MJPEG_TICK_BASE], (const __xdata uint8_t *)&sc_num32, 4U);
+    sc_fill_cnt = 62500UL;
+    xcopy(&XBYTE[REG_S_MJPEG_TICK_MARGIN], (const __xdata uint8_t *)&sc_fill_cnt, 4U);
+    xcopy(&XBYTE[REG_S_MJPEG_TICK_ACT], (const __xdata uint8_t *)&sc_den32, 4U);
     XBYTE[REG_S_MJPEG_TICK_F151] = 0x10U;
     XBYTE[REG_S_MJPEG_TICK_MODE] = (single_2m != 0U) ? 0x03U : 0x00U;
 }
@@ -619,7 +616,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
          * (raw_bypass_mode == 3 relaxes rate match; low_latency relaxes gate to 1.50 Hz;
          * disallowed when rgb_limit=on and raw_bypass_mode==0). */
         if (is_1to1 != 0U
-            && (s_vf_diff_le(29U) != 0U || raw_bypass_mode == 3U || s_lowlat_close() != 0U)
+            && (s_vf_diff_le(29U) != 0U || raw_bypass_mode == 3U || s_lowlat_match(0U) != 0U)
             && (in_timing.polarity & 1U) != 0U
             && (raw_bypass_mode != 0U
                 || (rx_info.color_space == HDMI_RGB && pu_neutral != 0U
@@ -633,10 +630,10 @@ static void scaler_apply_state(void) MS_SAMEBANK
                     || (in_timing.polarity & 1U) == 0U
                     || sc_src_h <= 600U
                     || (sc_in_vf > 6500U && sc_in_vf > (uint16_t)(sc_out_vf + 90U)))) {
-        if (is_1to1 != 0U)
-            sc_path_mode = s_pick_vf_mode(0x28U, 0x24U);
-        else
-            sc_path_mode = s_pick_vf_mode(0x48U, 0x44U);
+        sc_path_mode = s_pick_vf_mode((is_1to1 != 0U) ? 0x28U : 0x48U,
+                                      (is_1to1 != 0U) ? 0x24U : 0x44U);
+        if (capture_freeze_en != 0U)
+            sc_path_mode = (sc_path_mode & 0xF0U) | 0x04U;
     } else {
     pick_vf_02_01:
         /* YUY2 or MJPEG fallback (<=1080p60, interlaced, or <=600p input) */
@@ -730,7 +727,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
 #if MS_HAS_OVERLAY
             ovl == 0U &&
 #endif
-            cur_format == UVC_FMT_RGB24)
+            sc_aspect_pad == 0U && cur_format == UVC_FMT_RGB24)
             sc_stride = (uint16_t)((((sc2_in_w >> 1) * 3U) + 1U) >> 1);
         else
             sc_stride = sc2_in_w >> 1;
@@ -758,8 +755,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
                              ovl == 0U &&
 #endif
                              signal_present != 0U && sc_aspect_pad == 0U
-                             && s_lowlat_close() == 0U
-                             && s_lowlat_2to1() == 0U) ? 1U : 0U;
+                             && s_lowlat_match(1U) == 0U) ? 1U : 0U;
         if (nv12_dual != 0U)
             XBYTE[REG_RX_F5BF] = 0x07U;
 #endif
@@ -789,13 +785,16 @@ static void scaler_apply_state(void) MS_SAMEBANK
         if (sc_aspect_pad != 0U)
             s_aspect_sdram_apply(0U);
         reg_apply_seq(s_02_prep_seq, REG_SEQ_LEN(s_02_prep_seq));
-        ratio = (cur_format == UVC_FMT_RGB24) ? (uint16_t)((sc_win_w >> 1) * 3U) : sc_win_w;
+        ratio = (cur_format == UVC_FMT_RGB24 && sc_aspect_pad == 0U)
+              ? (uint16_t)((sc_win_w >> 1) * 3U)
+              : sc_win_w;
         XBYTE[REG_RX_F5BE] = (uint8_t)((ratio + 15U) >> 4);
-        s_mul_to_num32(sc_stride, sc_win_h);
-        sw_e1_ov = sc_num32;
-        if (sw_e1_ov > 0UL)
-            sw_e1_ov -= 1UL;
-        sw_e1_ov &= 0x1FFFFFUL;
+        if (sc_aspect_pad != 0U) {
+            sw_e1_ov = 0x1FFFFFUL;
+        } else {
+            s_mul_to_num32(sc_stride, sc_win_h);
+            sw_e1_ov = (sc_num32 - 1UL) & 0x1FFFFFUL;
+        }
         s_sdram_win_cfg(4U, 0U, 1U);
 #endif
     } else if ((sc_path_mode & 0x01U) != 0U) {
@@ -824,6 +823,14 @@ static void scaler_apply_state(void) MS_SAMEBANK
     /* Stage 1 pre-SDRAM downscaler (0xF604..0xF618) + Stage 2 upscaler (0xF622..0xF637). */
     for (hsel = 0U; hsel < 9U; hsel++)
         reg_write_le16(s_sc_dim_regs[hsel], *s_sc_dim_vals[hsel]);
+#if !MS_DEMO_HOOKS
+    /* Stage-1 NV12 non-integer vertical downscale emits ceil((out_h-1)/2)+1 UV rows;
+     * trimming out_h by 1 prevents a 1-row chroma bleed into the padded bottom border. */
+    if (cur_format == UVC_FMT_NV12 && sc_aspect_pad != 0U
+        && sc_src_h > sc_win_h && (sc_src_h % sc_win_h) != 0U && sc_win_h > 2U) {
+        reg_write_le16(REG_S_SC1_OUT_H, (uint16_t)(sc_win_h - 1U));
+    }
+#endif
 
     hsel = s_decim_band(sc1_in_w, sc_win_w);
     XBYTE[REG_S_SC1_DECIM] = (XBYTE[REG_S_SC1_DECIM] & 0xC3U) | s_sc1_hsel_tbl[hsel];
@@ -912,10 +919,12 @@ static void scaler_apply_state(void) MS_SAMEBANK
         hsel = 0x08U;
 #else
 #if MS_HAS_OVERLAY
-        s_apply_fmt_route((ovl != 0U) ? S_ROUTE_RGB24_OVL : S_ROUTE_RGB24, 0U);
+        s_apply_fmt_route((ovl != 0U || sc_aspect_pad != 0U)
+                              ? S_ROUTE_RGB24_OVL : S_ROUTE_RGB24, 0U);
         rgb_bypass = (ovl == 0U && (raw_bypass_mode != 0U || sc_path_mode == 0x20U)) ? 1U : 0U;
 #else
-        s_apply_fmt_route(S_ROUTE_RGB24, 0U);
+        s_apply_fmt_route((sc_aspect_pad != 0U)
+                              ? S_ROUTE_RGB24_OVL : S_ROUTE_RGB24, 0U);
         rgb_bypass = (raw_bypass_mode != 0U || sc_path_mode == 0x20U) ? 1U : 0U;
 #endif
         if (rgb_bypass != 0U) {
@@ -1097,7 +1106,7 @@ static void s_calc_pclk_10k_x100(uint16_t vt, uint16_t vf_x100) MS_SAMEBANK
     sc_den32 = sc_num32;
 }
 
-static void s_cap_unhold_clk(uint8_t mjpeg_ring) MS_SAMEBANK
+void s_cap_unhold_clk(uint8_t mjpeg_ring) MS_SAMEBANK
 {
     XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
     EA = 0;

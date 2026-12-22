@@ -5857,13 +5857,19 @@ fn check15_v3_aspect_and_m5b_regressions(
     let xm_f0 = &res1.snapshot("mjpg_frz0")?.x[..];
     ensure(
         (xm_ring[0x1F00] & 0x0C) != 0
+            && (xm_f1[0x1F00] & 0x0C) == 0x04
             && (xm_f1[0xF862] & 0x08) == 0x08
             && (xm_f1[0xF582] & 0x08) == 0x08
             && (xm_f0[0xF862] & 0x08) == 0
             && (xm_f0[0xF582] & 0x08) == 0,
         format!(
-            "{target}: ring MJPEG 0xF862[3] freeze mismatch: pm=0x{:02X} f1={:02X}/{:02X} f0={:02X}/{:02X}",
-            xm_ring[0x1F00], xm_f1[0xF862], xm_f1[0xF582], xm_f0[0xF862], xm_f0[0xF582]
+            "{target}: ring MJPEG 0xF862[3] freeze mismatch: pm=0x{:02X} pm_f1=0x{:02X} f1={:02X}/{:02X} f0={:02X}/{:02X}",
+            xm_ring[0x1F00],
+            xm_f1[0x1F00],
+            xm_f1[0xF862],
+            xm_f1[0xF582],
+            xm_f0[0xF862],
+            xm_f0[0xF582]
         ),
     )?;
     let xgl = &res1.snapshot("gl_2to1")?.x[..];
@@ -5913,9 +5919,11 @@ fn check15_v3_aspect_and_m5b_regressions(
         HostStep::hdmi_wait_cond(
             "wait_rgb_lim_fill",
             WaitCond::new(move |c, m| {
-                c.x[vrun_addr] == 1 && m.sdram_fills.last().is_some_and(|f| f.word == 0x1010_1010)
+                c.x[vrun_addr] == 1
+                    && c.x[0xF135] == 0x09
+                    && m.sdram_fills.last().is_some_and(|f| f.word == 0x8010_8010)
             }),
-            2_000_000,
+            4_000_000,
         ),
         HostStep::snapshot("asp_rgb_lim"),
     ]);
@@ -5923,21 +5931,21 @@ fn check15_v3_aspect_and_m5b_regressions(
     script_asp.extend(hid_a0_steps("asp2", hid_if, 19, 2));
     script_asp.extend([
         HostStep::hdmi_unplug(),
-        HostStep::hdmi_wait_cond("unplug_1080", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_wait_cond("unplug_1080", is_unplugged.clone(), 4_000_000),
         HostStep::hdmi_mode("1080p60_rgb", false),
         HostStep::hdmi_wait_cond("lock_1080", is_locked.clone(), 3_000_000),
         step_uvc_set("c_rgb_60", 2, 0, 1, &make_vs_probe_q(4, 1, 166_666, 0)),
         HostStep::wait(250_000),
         HostStep::snapshot("asp_rgb_1to1"),
         HostStep::hdmi_unplug(),
-        HostStep::hdmi_wait_cond("unplug_480b", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_wait_cond("unplug_480b", is_unplugged.clone(), 4_000_000),
         HostStep::hdmi_mode("480p60_rgb", false),
         HostStep::hdmi_wait_cond("lock_480b", is_locked.clone(), 3_000_000),
         step_uvc_set("c_yuy2_b", 2, 0, 1, &make_vs_probe_q(1, 1, 166_666, 0)),
         HostStep::hdmi_wait_cond(
             "wait_yuy2_native",
             WaitCond::new(|c, _| c.x[0x1F00] == 0x02 && (c.x[0xFCB9] & 0x01) == 0),
-            2_000_000,
+            4_000_000,
         ),
         HostStep::snapshot("asp_yuy2_native"),
     ]);
@@ -6008,7 +6016,7 @@ fn check15_v3_aspect_and_m5b_regressions(
     script_asp.extend(hid_a0_steps("asp2_ilace", hid_if, 19, 2));
     script_asp.extend([
         HostStep::hdmi_unplug(),
-        HostStep::hdmi_wait_cond("unplug_480i", is_unplugged.clone(), 2_000_000),
+        HostStep::hdmi_wait_cond("unplug_480i", is_unplugged.clone(), 4_000_000),
         HostStep::hdmi_raw_mode("720x480i60", m_480i),
         HostStep::hdmi_wait_cond("lock_480i", is_locked, 3_000_000),
         HostStep::hdmi_wait_cond(
@@ -6016,11 +6024,11 @@ fn check15_v3_aspect_and_m5b_regressions(
             WaitCond::new(move |c, _| {
                 c.x[vrun_addr] == 1 && (c.x[0xFCB9] & 0x01) == 0 && r16(&*c.x, 0xF616) == 240
             }),
-            2_000_000,
+            4_000_000,
         ),
         HostStep::snapshot("asp_480i_native"),
         HostStep::hdmi_unplug(),
-        HostStep::hdmi_wait_cond("unplug_end", is_unplugged, 2_000_000),
+        HostStep::hdmi_wait_cond("unplug_end", is_unplugged, 4_000_000),
         HostStep::wait(80_000),
         HostStep::snapshot("asp_nosig"),
     ]);
@@ -6080,7 +6088,7 @@ fn check15_v3_aspect_and_m5b_regressions(
             0x02,
             true,
             false,
-            Some(0x0000_0000),
+            Some(0x8010_8010),
         ),
         (
             "asp_rgb_lim",
@@ -6089,7 +6097,7 @@ fn check15_v3_aspect_and_m5b_regressions(
             0x02,
             true,
             false,
-            Some(0x1010_1010),
+            Some(0x8010_8010),
         ),
         (
             "asp_rgb_1to1",
@@ -6135,7 +6143,7 @@ fn check15_v3_aspect_and_m5b_regressions(
         }
     }
 
-    // YUY2 wrap tail fill verification & NV12 WIN1_END / non-overlapping Y+UV fills.
+    // YUY2 wrap tail fill verification & full-range WIN1_END (0x1FFFFF) for wrapped borders.
     let y_fills = fills_between("pre_yuy2", "asp_yuy2")?;
     ensure(
         y_fills
@@ -6143,6 +6151,14 @@ fn check15_v3_aspect_and_m5b_regressions(
             .any(|f| f.base + f.cnt == 0x20_0000 && f.cnt < 0x10_0000),
         format!("{target}/asp_yuy2: missing small wrap-tail Fill DMA: {y_fills:?}"),
     )?;
+    for ptag in ["asp_yuy2", "asp_mjpg_buf", "asp_rgb_box", "asp_yuy2_native"] {
+        let xp = &res2.snapshot(ptag)?.x[..];
+        let win1_end = r24(xp, 0xF584);
+        ensure(
+            win1_end == 0x1F_FFFF,
+            format!("{target}/{ptag}: PM=0x02 aspect WIN1_END=0x{win1_end:06X} != 0x1FFFFF"),
+        )?;
+    }
 
     let x_nv = &res2.snapshot("asp_nv12")?.x[..];
     let win1_end_y = r24(x_nv, 0xF584);

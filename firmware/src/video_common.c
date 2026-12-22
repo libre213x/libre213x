@@ -342,18 +342,33 @@ void video_capture_privacy_apply(void)
 void video_freeze_sync(void)
 {
     uint8_t en;
+#if MS_IS_S_SERIES
+    uint8_t pm;
+#endif
 
     EA = 0;
     en = capture_freeze_en;
     capture_freeze_dirty = 0U;
     EA = 1;
 
+#if MS_IS_S_SERIES
+    pm = XBYTE[XRAM_PATH_MODE];
+#endif
     if (en != 0U) {
+#if MS_IS_S_SERIES
+        if ((pm & 0x08U) != 0U && video_running != 0U) {
+            /* Single 2M MJPEG ring (0x28/0x48) truncates mid-frame on freeze; switch to
+             * dual 1M ping-pong ring (0x24/0x44) and let 2 frames settle before freezing. */
+            frame_rate_apply();
+            spin2(50U);
+            pm = XBYTE[XRAM_PATH_MODE];
+        }
+#endif
         XBYTE[REG_RX_F582] |= 0x08U;
 #if MS_IS_S_SERIES
-        if ((XBYTE[XRAM_PATH_MODE] & 0x10U) != 0U)
+        if ((pm & 0x10U) != 0U)
             XBYTE[REG_S_NV12_UV_FE82] |= 0x08U;
-        if ((XBYTE[XRAM_PATH_MODE] & 0x0CU) != 0U)
+        if ((pm & 0x0CU) != 0U)
             XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x02U] |= 0x08U;
 #endif
     } else {
@@ -367,6 +382,15 @@ void video_freeze_sync(void)
         XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x02U] &= (uint8_t)~0x08U;
 #endif
     }
+#if MS_IS_S_SERIES
+    if ((pm & 0x02U) != 0U) {
+        /* Single-buffer PM=0x02 line-chase stalls OTG if writer freezes while locked. */
+        XBYTE[REG_RX_F5A4] = (en != 0U) ? 0x00U : 0x12U;
+        frame_rate_mode(in_vfreq_x100, out_timing.vfreq);
+        if (video_running != 0U)
+            s_capture_ctl_apply();
+    }
+#endif
 }
 
 void video_restart_finish(uint8_t saved_st)
@@ -376,6 +400,11 @@ void video_restart_finish(uint8_t saved_st)
     XBYTE[REG_TST_PAT_SEL] &= (uint8_t)~0x1FU;
     video_mute_set(0U);
 #else
+#if MS_IS_S_SERIES
+    /* Re-clear padded aspect borders after settle_ms once Stage-1 has latched
+     * the new SC1_OUT_H/W, removing any first-frame previous-resolution spill. */
+    scaler_aspect_refill();
+#endif
     video_mute_sync();
     if (capture_freeze_en != 0U)
         video_freeze_sync();

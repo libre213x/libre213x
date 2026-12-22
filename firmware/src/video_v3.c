@@ -45,23 +45,23 @@ volatile __xdata uint8_t demo_sdram_ready = 0U;
 
 void pll_s_enable(uint8_t inst, uint8_t on)
 {
-    uint16_t base;
+    volatile __xdata uint8_t *bp;
     uint8_t gate;
 
     if (inst > 5U || inst == 4U)
         return;
-    base = (uint16_t)(REG_SPLL_BASE + ((uint16_t)inst << 6));
+    bp = &XBYTE[REG_SPLL_BASE + ((uint16_t)inst << 6)];
     gate = (uint8_t)(1U << inst);
 
     if (on != 0U) {
-        XBYTE[base + SPLL_OFF_CTL] &= (uint8_t)~0x07U;
+        bp[SPLL_OFF_CTL] &= (uint8_t)~0x07U;
         delay_units(10U);
         XBYTE[REG_CLK_GATE] |= gate;
-        XBYTE[base + SPLL_OFF_CTL1] |= 0x02U;
+        bp[SPLL_OFF_CTL1] |= 0x02U;
     } else {
-        XBYTE[base + SPLL_OFF_CTL] |= 0x07U;
+        bp[SPLL_OFF_CTL] |= 0x07U;
         XBYTE[REG_CLK_GATE] &= (uint8_t)~gate;
-        XBYTE[base + SPLL_OFF_CTL1] &= (uint8_t)~0x02U;
+        bp[SPLL_OFF_CTL1] &= (uint8_t)~0x02U;
     }
 }
 
@@ -131,7 +131,8 @@ void pll_s_fixed_5(void)
 static void s_pll5_yuv420_sync(uint8_t on) MS_SAMEBANK
 {
     if (on != 0U) {
-        pll_s_fixed_5();
+        if ((XBYTE[REG_PIXCLK_DIV] & 0x04U) == 0U)
+            pll_s_fixed_5();
         XBYTE[REG_CAPTURE_CTL] |= 0x10U;
     } else {
         XBYTE[REG_CAPTURE_CTL] &= (uint8_t)~0x10U;
@@ -147,7 +148,8 @@ void frame_rate_mode(uint16_t in_vf, uint16_t out_vf)
     if ((pm & 0x0CU) != 0U) {
         XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x0EU] &= (uint8_t)~0x22U;
         XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x02U] &= (uint8_t)~0x80U;
-    } else if ((pm & 0x02U) != 0U || ((pm & 0x10U) == 0U && in_vf > out_vf)) {
+    } else if (capture_freeze_en == 0U
+               && ((pm & 0x02U) != 0U || ((pm & 0x10U) == 0U && in_vf > out_vf))) {
         XBYTE[REG_RX_F58E] |= 0x22U;
         XBYTE[REG_RX_F582] |= 0x80U;
     } else {
@@ -174,7 +176,7 @@ void video_mute_set(uint8_t on)
         XBYTE[REG_VIDEO_MUTE] |= 0x01U;
     } else {
         if (video_running != 0U && (XBYTE[XRAM_PATH_MODE] & 0x02U) != 0U)
-            XBYTE[REG_CAPTURE_CTL] |= 0x83U;
+            s_capture_ctl_apply();
         XBYTE[REG_VIDEO_MUTE] &= (uint8_t)~0x01U;
     }
 }
@@ -270,6 +272,8 @@ static __xdata uint16_t s_gl_tgt;
 static __xdata uint16_t s_gl_now;
 static __xdata uint16_t s_gl_t_avi;
 static __xdata uint16_t s_gl_p;
+static __xdata uint16_t s_gl_arm_vt;
+static __xdata uint8_t  s_gl_arm_due;
 
 static void otg_write_wins_s(void) MS_SAMEBANK
 {
@@ -327,11 +331,13 @@ void out_timing_apply(const __xdata struct video_timing *t)
 
     s_gl_flags = 0U;
     s_gl_base_vtot = otg_vt;
+    s_gl_arm_vt = otg_vt;
     s_gl_min_vtot = ((uint16_t)(ve + 8U) < otg_vt)
                   ? (uint16_t)(ve + 8U)
                   : (uint16_t)(ve + 1U);
     if (out_timing.htotal != 0U && pixel_clk_rate != 0U) {
-        uint16_t q8 = (uint16_t)((20UL * (uint32_t)pixel_clk_rate) / (uint32_t)out_timing.htotal);
+        uint16_t q8 = (uint16_t)((20UL * (uint32_t)pixel_clk_rate + (out_timing.htotal >> 1))
+                                 / (uint32_t)out_timing.htotal);
         s_gl_to_lines_q8 = (q8 != 0U) ? q8 : 135U;
         s_gl_out_rd = (uint16_t)(((uint32_t)(ve - vs) << 8) / (uint32_t)s_gl_to_lines_q8);
     } else {
@@ -365,43 +371,84 @@ void s_capture_ctl_apply(void)
         return;
     }
     if (av_muted == 0U && (pm & 0x02U) != 0U)
-        XBYTE[REG_CAPTURE_CTL] |= 0x83U;
+        XBYTE[REG_CAPTURE_CTL] |= (capture_freeze_en != 0U) ? 0x03U : 0x83U;
     if ((pm & 0x11U) != 0U)
         XBYTE[REG_CAPTURE_CTL] |= 0x03U;
 }
 
-static void s_win_pll2_rearm(void) MS_SAMEBANK
+static void s_win_toggle(uint8_t on) MS_SAMEBANK
 {
     uint8_t pm = XBYTE[XRAM_PATH_MODE];
-    uint16_t base = ((pm & 0x0CU) != 0U) ? REG_S_MJPEG_SDRAM_BASE : 0xF580U;
 
-    if (pm != 0x20U) {
-        XBYTE[base + 0x01U] &= (uint8_t)~0x01U;
-        XBYTE[base + 0x0BU] &= (uint8_t)~0x80U;
+    if (pm == 0x20U)
+        return;
+    if ((pm & 0x0CU) != 0U) {
+        if (on != 0U) {
+            XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x01U] |= 0x01U;
+            XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x0BU] |= 0x80U;
+        } else {
+            XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x01U] &= (uint8_t)~0x01U;
+            XBYTE[REG_S_MJPEG_SDRAM_BASE + 0x0BU] &= (uint8_t)~0x80U;
+        }
+        return;
+    }
+    if (on != 0U) {
+        XBYTE[REG_RX_F581] |= 0x01U;
+        XBYTE[REG_RX_F58B] |= 0x80U;
+        if ((pm & 0x10U) != 0U) {
+            XBYTE[REG_S_NV12_UV_SDRAM + 0x01U] |= 0x01U;
+            XBYTE[REG_S_NV12_UV_SDRAM + 0x0BU] |= 0x80U;
+        }
+    } else {
+        XBYTE[REG_RX_F581] &= (uint8_t)~0x01U;
+        XBYTE[REG_RX_F58B] &= (uint8_t)~0x80U;
         if ((pm & 0x10U) != 0U) {
             XBYTE[REG_S_NV12_UV_SDRAM + 0x01U] &= (uint8_t)~0x01U;
             XBYTE[REG_S_NV12_UV_SDRAM + 0x0BU] &= (uint8_t)~0x80U;
         }
     }
+}
+
+static void s_sdram_f500_sync(void) MS_SAMEBANK
+{
+    uint8_t tries;
+    uint8_t p;
+
+    for (tries = 0U; tries < 4U; tries++) {
+        XBYTE[REG_RX_BLOCK] |= 0x01U;
+        for (p = 0U; p < 20U; p++) {
+            if ((XBYTE[REG_RX_BLOCK] & 0x01U) == 0U)
+                return;
+            spin2(1U);
+        }
+        /* F500[0] wedged at 1: pulse SDRAM clock/reset (F00B[6]/F003[6]) and re-enable PHY. */
+        EA = 0;
+        XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x40U;
+        XBYTE[REG_SYS_F003]    &= (uint8_t)~0x40U;
+        EA = 1;
+        spin2(1U);
+        EA = 0;
+        XBYTE[REG_SYS_F003]    |= 0x40U;
+        XBYTE[REG_USB_RST_CTL] |= 0x40U;
+        EA = 1;
+        spin2(2U);
+        XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
+        spin2(2U);
+    }
+}
+
+static void s_win_rearm(void) MS_SAMEBANK
+{
+    s_win_toggle(0U);
 #if MS_DEMO_HOOKS
     pll_s_program(2U, 20000U);
     (void)source_scan();
-#else
-    if (osd_sdram_awake == 0U) {
-        pll_s_program(2U, 20000U);
-        (void)source_scan();
-    }
-#endif
     XBYTE[REG_SDRAM_TAP_TEST] |= 0x01U;
     XBYTE[REG_RX_BLOCK] |= 0x01U;
-    if (pm != 0x20U) {
-        XBYTE[base + 0x01U] |= 0x01U;
-        XBYTE[base + 0x0BU] |= 0x80U;
-        if ((pm & 0x10U) != 0U) {
-            XBYTE[REG_S_NV12_UV_SDRAM + 0x01U] |= 0x01U;
-            XBYTE[REG_S_NV12_UV_SDRAM + 0x0BU] |= 0x80U;
-        }
-    }
+#else
+    s_sdram_f500_sync();
+#endif
+    s_win_toggle(1U);
 }
 
 static void s_pll3_set(uint16_t pclk) MS_SAMEBANK
@@ -481,29 +528,22 @@ uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK
 
 void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s) MS_SAMEBANK
 {
-    uint8_t vf_ok;
-    uint8_t eligible;
-    uint8_t want_bp;
-    uint8_t in_bp;
-
     uint16_t tol;
+    uint8_t want_bp = 0U;
 
     if (video_running == 0U || cur_format != UVC_FMT_RGB24 || raw_bypass_mode != 0U)
         return;
-    tol = (cfg_live.low_latency != 0U) ? 151U : 30U;
-    vf_ok = (in_vfreq_x100 >= out_timing.vfreq)
-          ? ((uint16_t)(in_vfreq_x100 - out_timing.vfreq) < tol)
-          : ((uint16_t)(out_timing.vfreq - in_vfreq_x100) < tol);
-    eligible = (signal_present != 0U
-                && rx_info.color_space == HDMI_RGB
-                && (in_timing.polarity & 1U) != 0U
-                && in_timing.hactive == out_timing.hactive
-                && in_timing.vactive == out_timing.vactive
-                && vf_ok != 0U) ? 1U : 0U;
-    want_bp = (eligible != 0U && cfg_live.rgb_limit != 2U
-               && b == 50U && c == 50U && h == 50U && s == 50U) ? 1U : 0U;
-    in_bp = (XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U;
-    if (want_bp != in_bp)
+    tol = (cfg_live.low_latency != 0U) ? 150U : 29U;
+    if (signal_present != 0U
+        && rx_info.color_space == HDMI_RGB
+        && (in_timing.polarity & 1U) != 0U
+        && in_timing.hactive == out_timing.hactive
+        && in_timing.vactive == out_timing.vactive
+        && (uint16_t)(in_vfreq_x100 - out_timing.vfreq + tol) <= (uint16_t)(tol << 1)
+        && cfg_live.rgb_limit != 2U
+        && b == 50U && c == 50U && h == 50U && s == 50U)
+        want_bp = 1U;
+    if (want_bp != ((XBYTE[XRAM_PATH_MODE] == 0x20U) ? 1U : 0U))
         uvc_mark_vs_dirty();
 }
 
@@ -516,38 +556,14 @@ static const __code struct reg8_op vid_s_pre_seq[] = {
     REG8_SET(REG_CLK_GATE, 0x3FU),
 };
 
-static const __code struct reg8_op vid_s_in_seq[] = {
-    REG8_W(REG_S_IN_FMT, 0x10U),
-    REG8_W(REG_S_IN_WIN, 0x08U),
-    REG8_W(REG_S_IN_CSC, 0x08U),
-    REG8_W(REG_S_IN_OUT, 0x00U),
-    REG8_W(XRAM_PATH_MODE, 0x01U),
-};
-
 static const __code struct reg8_op vid_s_win_init_seq[] = {
-    REG8_W(REG_RX_F583, 0x0DU),
-    REG8_W(REG_RX_F58C, 0x25U),
     REG8_SET(REG_FRONT_F056, 0x01U),
-    REG8_W(REG_RX_WIN1_START,      0x00U),
-    REG8_W(REG_RX_WIN1_START + 1U, 0x00U),
-    REG8_W(REG_RX_WIN1_START + 2U, 0x00U),
-    REG8_W(REG_RX_WIN1_END,        0xFFU),
-    REG8_W(REG_RX_WIN1_END + 1U,   0xFFU),
-    REG8_W(REG_RX_WIN1_END + 2U,   0x0FU),
-    REG8_W(REG_RX_WIN2_START,      0x00U),
-    REG8_W(REG_RX_WIN2_START + 1U, 0x00U),
-    REG8_W(REG_RX_WIN2_START + 2U, 0x10U),
-    REG8_W(REG_RX_WIN2_END,        0xFFU),
-    REG8_W(REG_RX_WIN2_END + 1U,   0xFFU),
-    REG8_W(REG_RX_WIN2_END + 2U,   0x1FU),
     REG8_W(REG_RX_WIN3_START,      0x00U),
     REG8_W(REG_RX_WIN3_START + 1U, 0x00U),
     REG8_W(REG_RX_WIN3_START + 2U, 0x18U),
     REG8_W(REG_RX_WIN3_END,        0xFFU),
     REG8_W(REG_RX_WIN3_END + 1U,   0xFFU),
     REG8_W(REG_RX_WIN3_END + 2U,   0x1FU),
-    REG8_SET(REG_RX_F581, 0x21U),
-    REG8_SET(REG_RX_F58B, 0x80U),
 };
 
 void video_hw_pre_rx_init(void) MS_SAMEBANK
@@ -560,10 +576,7 @@ void video_hw_pre_rx_init(void) MS_SAMEBANK
 
 void video_hw_post_rx_init(void) MS_SAMEBANK
 {
-    reg_apply_seq(vid_s_in_seq, REG_SEQ_LEN(vid_s_in_seq));
     (void)source_scan();
-    reg_write_le16(REG_RX_WIDTH_A, 960U);
-    reg_write_le16(REG_RX_WIDTH_B, 960U);
     reg_apply_seq(vid_s_win_init_seq, REG_SEQ_LEN(vid_s_win_init_seq));
 }
 
@@ -586,7 +599,9 @@ static const __code struct reg8_op vid_s_rst_pre_seq[] = {
 static const __code struct reg8_op vid_s_rst_mid_seq[] = {
     REG8_W(REG_PATH_STATE, 0x23U),
     REG8_CLR(REG_UNIT_OFF, 0x01U),
+#if MS_DEMO_HOOKS
     REG8_SET(REG_RX_BLOCK, 0x01U),
+#endif
     REG8_CLR(REG_CAP_HOLD_F050, 0x01U),
 };
 
@@ -644,11 +659,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
 #elif MS_DEMO_HOOKS
     pll_s_program(2U, 20000U);
 #else
-    if (osd_sdram_awake == 0U
-        && ((XBYTE[REG_CLK_GATE] & 0x04U) == 0U
-            || (XBYTE[REG_SPLL_BASE + (2U << 6) + SPLL_OFF_CTL] & 0x07U) != 0U)) {
+    if (osd_sdram_awake == 0U && (XBYTE[REG_CLK_GATE] & 0x04U) == 0U)
         pll_s_program(2U, 20000U);
-    }
 #endif
     s_pll5_yuv420_sync((rx_info.color_space == HDMI_YUV420 && signal_present != 0U) ? 1U : 0U);
 
@@ -660,12 +672,15 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     EA = 1;
 
     f5ed_f5cf_enable(1U);
-    reg_apply_seq(vid_s_rst_mid_seq, REG_SEQ_LEN(vid_s_rst_mid_seq));
-
 #if !MS_DEMO_HOOKS
-    /* Calibrate SDRAM PHY/tap before scaler_window_apply() Fill DMA so tap tests
-     * cannot overwrite aspect-mode border black words. */
-    s_win_pll2_rearm();
+    /* Calibrate SDRAM PHY/tap before scaler_window_apply() Fill DMA, then sync
+     * REG_RX_BLOCK[0] (resetting SDRAM controller via F00B[6]/F003[6] if wedged). */
+    if (osd_sdram_awake == 0U)
+        (void)source_scan();
+    reg_apply_seq(vid_s_rst_mid_seq, REG_SEQ_LEN(vid_s_rst_mid_seq));
+    s_sdram_f500_sync();
+#else
+    reg_apply_seq(vid_s_rst_mid_seq, REG_SEQ_LEN(vid_s_rst_mid_seq));
 #endif
     /* Re-program OTG/scaler/VEHC/PU with clocks and resets up so stop->restart latches cleanly. */
     scaler_window_apply();
@@ -692,7 +707,7 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     mjpeg_encoder_disable();
 #if MS_DEMO_SDRAM_PERSIST
     if (demo_sdram_ready == 0U) {
-        s_win_pll2_rearm();
+        s_win_rearm();
         demo_sdram_ready = 1U;
     } else {
         XBYTE[REG_RX_BLOCK] |= 0x01U;
@@ -700,10 +715,11 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
         XBYTE[REG_RX_F58B]  |= 0x80U;
     }
 #else
-    s_win_pll2_rearm();
+    s_win_rearm();
 #endif
     demo_on_stream_start();
 #else
+    s_win_rearm();
 #if MS_HAS_OVERLAY
     if (ovl_pre != 0U) {
         XBYTE[REG_RX_F510] &= (uint8_t)~0x08U;
@@ -722,12 +738,8 @@ uint8_t video_restart_begin(__xdata uint8_t *settle_ms)
     EA = 1;
 #endif
 
-    if (cur_format == UVC_FMT_MJPEG) {
+    if (cur_format == UVC_FMT_MJPEG)
         s_mjpeg_arm(0U);
-    } else {
-        XBYTE[REG_CAP_PATH_F04C] &= (uint8_t)~0x06U;
-        mjpeg_encoder_disable();
-    }
 
     s_capture_ctl_apply();
     XBYTE[REG_CAP_WIN_F04D] |= 0x60U;
@@ -780,12 +792,6 @@ static const __code struct reg8_op vid_stop_pre_seq[] = {
     REG8_CLR(REG_S_PATH_F06F, 0x0FU),
     REG8_CLR(REG_S_IN_OUT, 0x0CU),
     REG8_W(REG_RX_F5BF, 0x00U),
-    REG8_CLR(REG_S_MJPEG_SDRAM_BASE + 0x01U, 0x2BU),
-    REG8_CLR(REG_S_MJPEG_SDRAM_BASE + 0x0BU, 0xA0U),
-    REG8_CLR(REG_RX_F581, 0x2BU),
-    REG8_CLR(REG_RX_F58B, 0xA0U),
-    REG8_CLR(REG_S_NV12_UV_SDRAM + 0x01U, 0x2BU),
-    REG8_CLR(REG_S_NV12_UV_SDRAM + 0x0BU, 0xA0U),
 };
 
 static const __code struct reg8_op vid_stop_mid_seq[] = {
@@ -815,6 +821,7 @@ void video_path_stop(void)
     demo_on_stream_stop();
 #endif
     reg_apply_seq(vid_stop_pre_seq, REG_SEQ_LEN(vid_stop_pre_seq));
+    s_sdram_win_disable_all();
     mjpeg_encoder_disable();
 #if MS_DEMO_HOOKS && MS_DEMO_SDRAM_PERSIST
     XBYTE[REG_CAP_HOLD_F050] |= 0x01U;
@@ -879,20 +886,12 @@ void video_capture_pause_hw(void)
 
 void video_capture_resume(void)
 {
-    XBYTE[REG_CAP_HOLD_F050] &= 0xFEU;
-    EA = 0;
-    XBYTE[REG_USB_RST_CTL]   |= 0x80U;
-    if ((XBYTE[XRAM_PATH_MODE] & 0x0CU) != 0U) {
-        XBYTE[REG_SYS_F004] |= 0x10U;
-        XBYTE[REG_SYS_F00C] |= 0x05U;
-    } else {
-        XBYTE[REG_SYS_F004] &= (uint8_t)~0x10U;
-        XBYTE[REG_SYS_F00C]  = (XBYTE[REG_SYS_F00C] & (uint8_t)~0x04U) | 0x01U;
-    }
-    EA = 1;
+    uint8_t mj = (XBYTE[XRAM_PATH_MODE] & 0x0CU) ? 1U : 0U;
+
+    s_cap_unhold_clk(mj);
     if (cur_format == UVC_FMT_MJPEG) {
         XBYTE[REG_CAP_PATH_F04C] = (XBYTE[REG_CAP_PATH_F04C] & (uint8_t)~0x06U)
-                                 | (((XBYTE[XRAM_PATH_MODE] & 0x0CU) != 0U) ? 0x07U : 0x03U);
+                                 | ((mj != 0U) ? 0x07U : 0x03U);
     } else {
         XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
     }
@@ -912,6 +911,7 @@ void video_capture_resume(void)
 #define S_GL_F_FIRST            0x04U
 #define S_GL_F_NEW_IN           0x08U
 #define S_GL_F_AVI_SEEN         0x10U
+#define S_GL_F_ARM_PEND         0x20U
 #define S_GL_F_LOCKED           0x40U
 #define S_GL_F_ACTIVE           0x80U
 
@@ -1027,9 +1027,21 @@ arm_nom:
 do_arm:
     if (arm_vt < s_gl_min_vtot)
         arm_vt = s_gl_min_vtot;
-    if (arm_vt > 4095U)
-        arm_vt = 4095U;
-    reg_write_le16(REG_S_OTG_VTOTAL, arm_vt);
+    {
+        uint16_t hi = (uint16_t)(s_gl_nom_vtot + (s_gl_nom_vtot >> 2));
+        if (arm_vt > hi)
+            arm_vt = hi;
+    }
+    if (arm_vt != s_gl_arm_vt) {
+        /* Shrinking VTOTAL after an extended VBLANK must wait past the +25% VBLANK
+         * (~50% of active readout) in 250 us ticks (uf >> 1) so v_cnt never misses. */
+        uint8_t w = (arm_vt < s_gl_arm_vt)
+                  ? (uint8_t)((uint8_t)(s_gl_out_rd >> 6) + 8U)
+                  : 4U;
+        s_gl_arm_vt = arm_vt;
+        s_gl_arm_due = (uint8_t)((uint8_t)(s_gl_uf >> 1) + w);
+        s_gl_flags |= S_GL_F_ARM_PEND;
+    }
 }
 
 static void s_watchdog_poll(uint8_t gl_on) MS_SAMEBANK
@@ -1087,8 +1099,10 @@ void video_housekeeping_poll(void)
     if (s_ll_active == 0U) {
         if (s_gl_flags != 0U) {
             s_gl_flags = 0U;
-            if (video_running != 0U && pm != 0x20U && (pm & 0x40U) == 0U)
+            if (video_running != 0U && pm != 0x20U && (pm & 0x40U) == 0U) {
+                s_gl_arm_vt = s_gl_base_vtot;
                 reg_write_le16(REG_S_OTG_VTOTAL, s_gl_base_vtot);
+            }
         }
     } else {
         uf = dwc3_soffn();
@@ -1107,6 +1121,12 @@ void video_housekeeping_poll(void)
         late = ((uint16_t)((uf - s_gl_uf) & 0x3FFFU) > S_GL_LATE_UFRAMES) ? 1U : 0U;
         s_gl_uf = uf;
         s_gl_now = (uint16_t)(uf << 4);
+
+        if ((s_gl_flags & S_GL_F_ARM_PEND) != 0U
+            && (int8_t)((uint8_t)(uf >> 1) - s_gl_arm_due) >= 0) {
+            s_gl_flags &= (uint8_t)~S_GL_F_ARM_PEND;
+            reg_write_le16(REG_S_OTG_VTOTAL, s_gl_arm_vt);
+        }
 
         if ((ev & 0x01U) != 0U) {
             s_gl_flags |= S_GL_F_AVI_SEEN;

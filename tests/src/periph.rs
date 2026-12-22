@@ -3530,9 +3530,13 @@ impl ChipModel {
                 }
             }
             0xF5 if is_full => {
-                // 0xF5CF[7]: SDRAM read-capture tap load pulse, 0xF5C0[0]: tap self-test.
+                // 0xF5CF[7]: SDRAM read-capture tap load pulse, 0xF5C0[0]: tap self-test,
+                // 0xF500[0]: S-series SDRAM controller init trigger (self-clears on completion).
                 if addr == 0xF5CF && (val & 0x80) != 0 {
                     self.eq_reset_pulses += 1;
+                } else if is_s && addr == 0xF500 && (val & 0x01) != 0 {
+                    cpu.x[0xF500] = val & !0x01;
+                    handled = true;
                 } else if addr == 0xF5C0 && (val & 0x01) != 0 {
                     let tap = cpu.x[0xF5C1] & 0x1F;
                     self.eq_sweep_taps.push(tap);
