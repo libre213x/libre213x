@@ -44,29 +44,31 @@ static void sc_mul_to_num32(uint16_t a, uint16_t b) MS_SAMEBANK
     sc_num32 = (uint32_t)a * (uint32_t)b;
 }
 
+static uint16_t sc_div_round_num32(uint16_t d) MS_SAMEBANK
+{
+    sc_num32 = (sc_num32 + (uint16_t)(d >> 1)) / d;
+
+    return (((const __xdata uint16_t *)&sc_num32)[1] != 0U) ? 0xFFFFU : (uint16_t)sc_num32;
+}
+
 /* Guarded Q12 upscaler ratio: round((a << 12) / b), clamped to [1, 0x1000]. */
 uint16_t scale_ratio_q12(uint16_t a, uint16_t b)
 {
-    uint32_t num;
     uint16_t r;
 
     if (b == 0U || b <= a)
         return 0x1000U;
-    num = ((uint32_t)a << 12) + ((uint32_t)b >> 1);
-    r = (uint16_t)(num / (uint32_t)b);
+    sc_mul_to_num32(a, 4096U);
+    r = sc_div_round_num32(b);
     if (r == 0U)
         r = 1U;
-    if (r > 0x1000U)
-        r = 0x1000U;
-    return r;
+    return (r > 0x1000U) ? 0x1000U : r;
 }
 
 static uint16_t sc_aspect_scale(uint16_t a, uint16_t b, uint16_t d) MS_SAMEBANK
 {
     sc_mul_to_num32(a, b);
-    sc_num32 = (sc_num32 + (uint32_t)(d >> 1)) / (uint32_t)d;
-
-    return (((const __xdata uint16_t *)&sc_num32)[1] != 0U) ? 0xFFFFU : (uint16_t)sc_num32;
+    return sc_div_round_num32(d);
 }
 
 static uint16_t sc_clamp_disp(uint16_t dst, uint16_t val) MS_SAMEBANK
@@ -292,6 +294,13 @@ static uint16_t compute_htotal_for_div(uint16_t m) MS_SAMEBANK
     return (r > 65535UL) ? 65535U : (uint16_t)r;
 }
 
+static uint16_t compute_htotal_fps(uint16_t dim, uint16_t m) MS_SAMEBANK
+{
+    sc_mul_to_num32(stream_fps, dim);
+    sc_den32 = sc_num32;
+    return compute_htotal_for_div(m);
+}
+
 void frame_rate_apply(void)
 {
     uint8_t idx;
@@ -324,12 +333,10 @@ void frame_rate_apply(void)
         min_ht = (uint16_t)(out_timing.hactive + (out_timing.hoffset << 1));
         ll = (out_timing.vactive <= OTG_WIN_MAX_H && out_timing.htotal > min_ht
               && v2_ll_rate_match() != 0U) ? 1U : 0U;
-        sc_mul_to_num32(stream_fps, (ll != 0U) ? out_timing.htotal : out_timing.vtotal);
-        sc_den32 = sc_num32;
         if (ll != 0U) {
             div = 3U;
             for (;;) {
-                min_ht = compute_htotal_for_div(div);
+                min_ht = compute_htotal_fps(out_timing.htotal, div);
                 if (min_ht <= 4095U)
                     break;
                 div++;
@@ -338,7 +345,7 @@ void frame_rate_apply(void)
                 min_ht = (uint16_t)(out_timing.vactive + 24U);
             out_timing.vtotal = min_ht;
         } else {
-            d = compute_htotal_for_div(min_ht);
+            d = compute_htotal_fps(out_timing.vtotal, min_ht);
             if (d >= 238U)
                 div = 240U;
             else if (d < 1U)
@@ -353,9 +360,7 @@ void frame_rate_apply(void)
                 if (div == 3U) {
                     min_ht = (uint16_t)(out_timing.hactive + out_timing.hoffset);
                     while (stream_fps > 1U) {
-                        sc_mul_to_num32(stream_fps, out_timing.vtotal);
-                        sc_den32 = sc_num32;
-                        out_timing.htotal = compute_htotal_for_div(3U);
+                        out_timing.htotal = compute_htotal_fps(out_timing.vtotal, 3U);
                         if (out_timing.htotal > min_ht)
                             break;
                         stream_fps--;

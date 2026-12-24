@@ -158,7 +158,7 @@ static const __code struct reg8_op aud_v2_init_seq[] = {
     REG8_W(REG_AUD_TRIPLE_2, 0x02U),
 };
 
-void audio_hw_init(void) MS_SAMEBANK
+void audio_hw_init(void)
 {
     reg_apply_seq(aud_v2_init_seq, REG_SEQ_LEN(aud_v2_init_seq));
     aclk_cur = ACLK_NOM;

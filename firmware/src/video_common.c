@@ -58,7 +58,7 @@ void f5ed_f5cf_enable(uint8_t on)
     }
 }
 
-void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK
+void scale_in_pixclk_dc(uint8_t cd)
 {
     uint16_t p = in_timing.pixclk;
 
@@ -69,7 +69,7 @@ void scale_in_pixclk_dc(uint8_t cd) MS_SAMEBANK
     in_timing.pixclk = p;
 }
 
-uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms) MS_SAMEBANK
+uint8_t clamp_settle_ms(uint16_t fps, uint8_t max_ms)
 {
     uint16_t ms;
 
@@ -92,7 +92,7 @@ __xdata uint8_t  gl_x_vtc_hi;
 static __xdata uint8_t gl_x_vsync;
 
 /* Carry-safe 32-bit Timer 1 counter read into gl_x_tin. */
-void gl_t1_read_in(void) MS_SAMEBANK
+void gl_t1_read_in(void)
 {
     uint8_t b3;
 
@@ -109,7 +109,7 @@ void gl_t1_read_in(void) MS_SAMEBANK
 
 /* Sample VTC, AVI InfoFrame IRQ (bit 18), and INT1 VSYNC edge under EA=0.
  * Returns bit 0 = AVI IRQ, bit 1 = INT1 output VSYNC edge. */
-uint8_t gl_poll_rx_edge(uint8_t armed) MS_SAMEBANK
+uint8_t gl_poll_rx_edge(uint8_t armed)
 {
     uint8_t ev = 0U;
 
@@ -138,7 +138,7 @@ uint8_t gl_poll_rx_edge(uint8_t armed) MS_SAMEBANK
 }
 
 /* Convert gl_x_tout - gl_x_tin (with 1 s reload wraparound) into signed phase error vs tgt. */
-int16_t gl_t1_phase_err(uint16_t p, uint16_t tgt) MS_SAMEBANK
+int16_t gl_t1_phase_err(uint16_t p, uint16_t tgt)
 {
     uint32_t d;
     uint8_t neg = 0U;
@@ -476,7 +476,7 @@ static uint8_t video_want_stream(void) MS_SAMEBANK
 }
 
 #if MS_TX_CTRL_CAPABLE
-uint8_t video_cap_pat_hw(void) MS_SAMEBANK
+uint8_t video_cap_pat_hw(void)
 {
     uint8_t v = tx_ctrl.cap_pattern;
 

@@ -238,6 +238,9 @@ void dwc3_hid_in_disable(void) MS_NONBANKED;
 void dwc3_on_configured(void) MS_NONBANKED;
 void dwc3_disable_all_eps(void) MS_NONBANKED;
 void dwc3_disconnect(void);
+#if !MS_BANKED
+uint8_t dwc3_core_soft_reset(void) MS_NONBANKED;
+#endif
 uint8_t dwc3_init(void);
 void dwc3_poll_events(void) MS_NONBANKED;
 

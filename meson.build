@@ -304,9 +304,9 @@ if build_firmware
     'cfg_blob', 'cfg', 'hid', 'uvc', 'uac',
   ]
   fw_bank0_v2_srcs = ['board_init', 'video_common', 'video_v2', 'scaler_v2', 'mjpeg', 'cfg_nvs']
-  fw_bank0_v3_srcs = ['video_common', 'video_v3', 'scaler_v3']
+  fw_bank0_v3_srcs = ['dwc3_init', 'video_v3', 'scaler_v3', 'audio_v3']
   fw_bank1_v2_srcs = ['hdmi_rx', 'edid', 'audio_common', 'audio_v2']
-  fw_bank1_v3_srcs = ['dwc3_init', 'hdmi_rx', 'audio_common', 'audio_v3', 'testgen', 'cfg_nvs']
+  fw_bank1_v3_srcs = ['video_common', 'hdmi_rx', 'audio_common', 'testgen', 'cfg_nvs']
 
   if build_host
     ms213x_test_env = {'MS213XTOOL': ms213x_bin_path, 'MS213X': ms213x_bin_path}
@@ -826,6 +826,7 @@ shutil.copyfile(src, out_asm)
           '--iram-size', '256',
           '--xram-loc', '0x0000', '--xram-size', '0x1F00',
           '--code-loc', '0x0000', '--code-size', '0xFC00',
+          '-Wl-bCOLD_RST=0xFBE9',
           '--norestartseqatomics', '--Werror',
           '-o', '@OUTPUT0@',
           '--objs', '@INPUT@',

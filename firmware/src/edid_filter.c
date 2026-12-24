@@ -57,10 +57,8 @@ static uint8_t edid_header_valid(void) MS_SAMEBANK
 {
     uint8_t i;
 
-    if (edid_blk0[0] != 0x00U || edid_blk0[7] != 0x00U)
-        return 0U;
-    for (i = 1U; i < 7U; i++) {
-        if (edid_blk0[i] != 0xFFU)
+    for (i = 0U; i < 8U; i++) {
+        if (edid_blk0[i] != ((i == 0U || i == 7U) ? 0x00U : 0xFFU))
             return 0U;
     }
     return 1U;
@@ -227,9 +225,10 @@ static void ef_handle_adb(uint8_t p, uint8_t len) MS_SAMEBANK
     end = (uint8_t)(p + len);
 
     for (; (uint8_t)(idx + 2U) <= end; idx = (uint8_t)(idx + 3U)) {
-        uint8_t s0 = edid_blk1[idx];
-        uint8_t s1 = edid_blk1[(uint8_t)(idx + 1U)];
-        uint8_t s2 = edid_blk1[(uint8_t)(idx + 2U)];
+        const __xdata uint8_t *sp = &edid_blk1[idx];
+        uint8_t s0 = sp[0];
+        uint8_t s1 = sp[1];
+        uint8_t s2 = sp[2];
         uint8_t m;
 
         if (((s0 >> 3) & 0x0FU) != 1U)
@@ -252,16 +251,17 @@ static void ef_handle_adb(uint8_t p, uint8_t len) MS_SAMEBANK
         s2 &= 0x07U;
 
         for (m = (uint8_t)(sad_hdr + 1U); m < sad_out; m = (uint8_t)(m + 3U)) {
-            if (edid_cta_tmp[m] == s0
-                && edid_cta_tmp[(uint8_t)(m + 1U)] == s1
-                && edid_cta_tmp[(uint8_t)(m + 2U)] == s2)
+            const __xdata uint8_t *mp = &edid_cta_tmp[m];
+            if (mp[0] == s0 && mp[1] == s1 && mp[2] == s2)
                 break;
         }
         /* Underflow-safe check: sad_out + 3 <= 127 and CTA 5-bit payload <= 30. */
         if (m >= sad_out && sad_out <= 124U && (uint8_t)(sad_out - sad_hdr) <= 28U) {
-            edid_cta_tmp[sad_out++] = s0;
-            edid_cta_tmp[sad_out++] = s1;
-            edid_cta_tmp[sad_out++] = s2;
+            __xdata uint8_t *dp = &edid_cta_tmp[sad_out];
+            dp[0] = s0;
+            dp[1] = s1;
+            dp[2] = s2;
+            sad_out = (uint8_t)(sad_out + 3U);
         }
     }
     if (sad_out > (uint8_t)(sad_hdr + 1U)) {
@@ -425,7 +425,6 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
     uint8_t p;
     uint8_t n_dtds = 0U;
     uint8_t orig_nat;
-    uint16_t hblank;
 
     edid_cta_tmp[2] = ef_out_pos;
     /* CTA-861: dtd_start == 0 means zero data blocks and zero DTDs. */
@@ -438,11 +437,8 @@ static void ef_copy_dtds_and_finish(void) MS_SAMEBANK
         xcopy(dst, &edid_blk1[p], 18U);
         (void)ef_clamp_dtd_clk(dst);
         /* Widen narrow CTA DTD horizontal blanking (< 110 px) to 110 px for RX timing lock. */
-        hblank = (uint16_t)dst[3] | ((uint16_t)(dst[4] & 0x0FU) << 8);
-        if (hblank < 110U) {
+        if ((dst[4] & 0x0FU) == 0U && dst[3] < 110U)
             dst[3] = 110U;
-            dst[4] &= 0xF0U;
-        }
         ef_out_pos = (uint8_t)(ef_out_pos + 18U);
         p = (uint8_t)(p + 18U);
         n_dtds++;
@@ -746,8 +742,8 @@ void edid_task(void)
             hdmi_rx_hpd_set(1U);
         edid_fsm_state = edid_next_state;
         hpd_deb_cnt = 0U;
-        if (edid_fsm_state == EDID_ST_SINK_ACTIVE && rx_state == RX_ST_LOCKED)
-            hdmi_tx_apply();
+        if (edid_fsm_state == EDID_ST_SINK_ACTIVE)
+            ef_apply_tx_if_idle();
         break;
 
     case EDID_ST_SINK_ACTIVE:

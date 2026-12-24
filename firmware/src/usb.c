@@ -131,13 +131,7 @@ uint8_t usb_active_num_if(void) MS_NONBANKED
 
 uint8_t usb_disconnecting(void) MS_NONBANKED
 {
-    if (reenum_pending)
-        return 1U;
-#if MS_IS_S_SERIES
-    if (cold_reset_pending != 0U)
-        return 1U;
-#endif
-    return 0U;
+    return (reenum_pending || cold_reset_pending != 0U) ? 1U : 0U;
 }
 
 static uint8_t usb_ep_to_slot(uint8_t ep_addr) MS_NONBANKED
@@ -340,28 +334,24 @@ void usb_descriptors_init(void)
 #else
     /* Read-only 8-byte serial at 0x00FC40; fallback to SPI UID (when enabled), then fixed string. */
     spi_read(FLASH_SERIAL_ADDR, 8U, serial_tmp);
-    for (i = 0U; i < 8U; i++) {
-        if (serial_tmp[i] > 9U)
-            break;
-    }
-    if (i == 8U) {
-        for (i = 0U; i < 8U; i++)
-            serial_tmp[i] = (uint8_t)(serial_tmp[i] + '0');
+    for (i = 0U; i < 8U && serial_tmp[i] <= 9U; i++)
+        serial_tmp[i] = (uint8_t)(serial_tmp[i] + '0');
+    if (i != 8U) {
 #if MS_ENABLE_SPI_UID
-    } else if ((i = spi_read_uid(serial_tmp)) != 0U) {
-        uint8_t nchars = (uint8_t)(i << 1);
-        i = nchars;
-        while (i > 0U) {
-            uint8_t c;
-            i--;
-            c = serial_tmp[i >> 1];
-            c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
-            serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
+        if ((i = spi_read_uid(serial_tmp)) != 0U) {
+            uint8_t nchars = (uint8_t)(i << 1);
+            i = nchars;
+            while (i > 0U) {
+                uint8_t c;
+                i--;
+                c = serial_tmp[i >> 1];
+                c = ((i & 1U) == 0U) ? (uint8_t)(c >> 4) : (uint8_t)(c & 0x0FU);
+                serial_tmp[i] = (c < 10U) ? (uint8_t)(c + '0') : (uint8_t)(c + ('A' - 10U));
+            }
+            fill_utf16_serial(nchars, 0U);
+            return;
         }
-        fill_utf16_serial(nchars, 0U);
-        return;
 #endif
-    } else {
         xcopy(serial_tmp, STR_SERIAL_FALLBACK, 8U);
     }
 #endif
@@ -481,8 +471,7 @@ static void handle_set_address(void) MS_NONBANKED
 {
     uint32_t reg;
 
-    if (setup.bmRequestType != 0x00U || setup.wValue >= 0x80U
-        || setup.wIndex != 0U || setup.wLength != 0U
+    if (setup.wValue >= 0x80U || setup.wLength != 0U
         || dwc.usb_state == USB_STATE_CONFIGURED) {
         usb_ep0_stall();
         return;
@@ -490,7 +479,7 @@ static void handle_set_address(void) MS_NONBANKED
 
     reg = dwc3_read32(DWC3_DCFG);
     reg &= ~(0x7FUL << 3);
-    reg |= ((uint32_t)setup.wValue_lo << 3);
+    reg |= (uint32_t)(uint16_t)((uint16_t)setup.wValue_lo << 3);
     dwc3_write32(DWC3_DCFG, reg);
     (void)dwc3_read32(DWC3_DCFG);
 
@@ -560,7 +549,8 @@ static void handle_get_descriptor(void) MS_NONBANKED
         case USB_DT_BOS:
             if (is_ss == 0U)
                 goto stall;
-            ep0_send_xdata_wlen(BOS_DESC);
+            xstr = BOS_DESC;
+            ep0_send_xdata_wlen(xstr);
             return;
 
         default:
@@ -598,8 +588,9 @@ stall:
 
 static void handle_set_configuration(void) MS_NONBANKED
 {
-    if (setup.bmRequestType != 0x00U || setup.wIndex != 0U || setup.wLength != 0U
+    if (setup.wLength != 0U
         || dwc.usb_state == USB_STATE_DEFAULT || setup.wValue > 1U) {
+    stall:
         usb_ep0_stall();
         return;
     }
@@ -616,10 +607,8 @@ static void handle_set_configuration(void) MS_NONBANKED
         }
         dwc.usb_state = USB_STATE_ADDRESS;
     } else {
-        if (usb_disconnecting() != 0U) {
-            usb_ep0_stall();
-            return;
-        }
+        if (usb_disconnecting() != 0U)
+            goto stall;
         dwc3_dctl_clr((1UL << 9) | (1UL << 10) | (1UL << 11) | (1UL << 12));
         dwc.usb_state = USB_STATE_CONFIGURED;
         dwc3_video_in_enable();
@@ -682,6 +671,11 @@ void usb_setup_dispatch(void) MS_NONBANKED
     uint8_t req_type = setup.bmRequestType & 0x60U;
 
     if (req_type == 0x00U) {
+        if (setup.bRequest == USB_REQ_SET_ADDRESS || setup.bRequest == USB_REQ_SET_CONFIGURATION
+            || setup.bRequest == USB_REQ_SET_SEL || setup.bRequest == USB_REQ_SET_ISOCH_DELAY) {
+            if (setup.bmRequestType != 0x00U || setup.wIndex != 0U)
+                goto stall;
+        }
         switch (setup.bRequest) {
         case USB_REQ_GET_STATUS:
             handle_get_status();
@@ -719,33 +713,32 @@ void usb_setup_dispatch(void) MS_NONBANKED
         case USB_REQ_SET_INTERFACE:
             if (usb_std_if_ok(0x01U) == 0U || setup.wLength != 0U)
                 goto stall;
-            if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS) {
-                if (setup.wValue_hi != 0U || usb_disconnecting() != 0U)
-                    goto stall;
-                uac_on_set_interface(setup.wValue_lo);
-                return;
-            }
+            if (!recovery_mode && (setup.wIndex_lo == UAC_IF_AS
 #if MS_IS_S_SERIES && MS_UAC_OUT
-            if (!recovery_mode && setup.wIndex_lo == UAC_IF_AS_OUT) {
+                || setup.wIndex_lo == UAC_IF_AS_OUT
+#endif
+               )) {
                 if (setup.wValue_hi != 0U || usb_disconnecting() != 0U)
                     goto stall;
-                uac_on_set_interface_out(setup.wValue_lo);
+#if MS_IS_S_SERIES && MS_UAC_OUT
+                if (setup.wIndex_lo == UAC_IF_AS_OUT)
+                    uac_on_set_interface_out(setup.wValue_lo);
+                else
+#endif
+                    uac_on_set_interface(setup.wValue_lo);
                 return;
             }
-#endif
             if (setup.wValue != 0U)
                 goto stall;
             return;
         case USB_REQ_SET_SEL:
-            if (setup.bmRequestType != 0x00U || setup.wValue != 0U
-                || setup.wIndex != 0U || setup.wLength != 6U
+            if (setup.wValue != 0U || setup.wLength != 6U
                 || dwc.speed != USB_SPEED_SUPER
                 || dwc.usb_state == USB_STATE_DEFAULT)
                 goto stall;
             return;
         case USB_REQ_SET_ISOCH_DELAY:
-            if (setup.bmRequestType != 0x00U || setup.wIndex != 0U || setup.wLength != 0U
-                || dwc.speed != USB_SPEED_SUPER)
+            if (setup.wLength != 0U || dwc.speed != USB_SPEED_SUPER)
                 goto stall;
             return;
         default:

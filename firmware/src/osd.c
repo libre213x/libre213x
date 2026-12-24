@@ -276,7 +276,6 @@ static void osd_draw_nv12_row(void) MS_SAMEBANK
     uint8_t p0;
     uint8_t p1;
 
-    osd_row_px = (uint32_t)osd_area_w * (uint32_t)osd_blit_y;
     osd_y_addr = (osd_row_px + (uint32_t)osd_blit_x) >> 2;
     osd_uv_addr = (((osd_row_px >> 1) + (uint32_t)osd_blit_x) >> 2) + OSD_NV12_UV_WORD_BASE;
     osd_blit_lim = (uint8_t)(osd_blit_w >> 2);
@@ -306,7 +305,7 @@ static void osd_draw_yuy2_row(void) MS_SAMEBANK
 {
     uint8_t px_pair;
 
-    osd_y_addr = ((uint32_t)osd_area_w * (uint32_t)osd_blit_y + (uint32_t)osd_blit_x) >> 1;
+    osd_y_addr = (osd_row_px + (uint32_t)osd_blit_x) >> 1;
     osd_blit_lim = (uint8_t)(osd_blit_w >> 1);
     osd_wb[1] = 0x80U;
     osd_wb[3] = 0x80U;
@@ -434,6 +433,7 @@ static void osd_load_rect_addr(uint8_t is_uv, uint16_t col_words) MS_SAMEBANK
 
 static void osd_fill_rect(void) MS_SAMEBANK
 {
+    const __code uint8_t *pal;
     uint8_t nv12 = (cur_format == UVC_FMT_NV12) ? 1U : 0U;
     uint16_t col;
 
@@ -442,8 +442,9 @@ static void osd_fill_rect(void) MS_SAMEBANK
     if (osd_rw == 0U || osd_rh == 0U)
         return;
 
-    osd_tb0 = smpte_pal[osd_rpal][0];
-    osd_tb1 = smpte_pal[osd_rpal][1];
+    pal = smpte_pal[osd_rpal];
+    osd_tb0 = pal[0];
+    osd_tb1 = pal[1];
     osd_rstride = osd_area_w >> 1;
     osd_rcnt = osd_rw >> 1;
     col = osd_rx0 >> 1;
@@ -461,7 +462,7 @@ static void osd_fill_rect(void) MS_SAMEBANK
         osd_wb[0] = osd_tb0;
         osd_wb[1] = osd_tb1;
         osd_wb[2] = osd_tb0;
-        osd_wb[3] = smpte_pal[osd_rpal][2];
+        osd_wb[3] = pal[2];
     }
     osd_load_rect_addr(0U, col);
     osd_t3 = osd_rh;
@@ -470,7 +471,7 @@ static void osd_fill_rect(void) MS_SAMEBANK
     if (nv12 != 0U) {
         osd_t3 = osd_rh >> 1;
         if (osd_t3 > 0U) {
-            osd_set_wb_pair(osd_tb1, smpte_pal[osd_rpal][2]);
+            osd_set_wb_pair(osd_tb1, pal[2]);
             osd_load_rect_addr(1U, col);
             osd_fill_plane_lines();
         }
@@ -528,6 +529,8 @@ static uint16_t osd_b3_x(uint8_t idx) MS_SAMEBANK
 
 static void osd_smpte_draw_plate(void) MS_SAMEBANK
 {
+    uint8_t ypad;
+
     if (osd_area_w < OSD_LOGO_W || osd_area_h < OSD_LOGO_H)
         return;
 
@@ -543,14 +546,15 @@ static void osd_smpte_draw_plate(void) MS_SAMEBANK
 
     if (osd_tb0 == 37U) {
         osd_tb1 += 4U;
-        osd_ry0  = (osd_t2 >= 14U) ? (uint16_t)(osd_t2 - 14U) : 0U;
+        ypad     = 14U;
         osd_rh   = OSD_LOGO_H + 29U;
         osd_rpal = SMPTE_FRAME;
     } else {
-        osd_ry0  = (osd_t2 >= 12U) ? (uint16_t)(osd_t2 - 12U) : 0U;
+        ypad     = 12U;
         osd_rh   = OSD_LOGO_H + 25U;
         osd_rpal = SMPTE_PLATE_BLK;
     }
+    osd_ry0  = (osd_t2 >= ypad) ? (uint16_t)(osd_t2 - ypad) : 0U;
     osd_ry0 &= (uint16_t)~1U;
     osd_rh  &= (uint16_t)~1U;
     osd_t2   = (uint16_t)osd_tb1;
@@ -763,6 +767,7 @@ static void osd_logo_draw_step(void) MS_SAMEBANK
                                             | ((osd_line_buf[(j << 1) + 1U] >> 4) & 0x0FU));
             }
         }
+        osd_row_px = (uint32_t)osd_area_w * (uint32_t)osd_blit_y;
         if (cur_format == UVC_FMT_NV12)
             osd_draw_nv12_row();
         else

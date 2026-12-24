@@ -175,7 +175,7 @@ static const __code struct reg8_op asp_enable_seq[] = {
     REG8_SET(REG_SYS_GATE, 0x10U),
     REG8_CLR(REG_UNIT_OFF, 0x14U),
     REG8_RMW(REG_ASP_CTRL, 0x03U, 0x02U),
-#if MS_IS_S_SERIES && MS_HAS_EXT_CODEC
+#if MS_HAS_EXT_CODEC
     REG8_W(REG_ASP_FORMAT, 0x21U), /* 2ch 24-bit I2S for CJC8988 */
 #else
     REG8_W(REG_ASP_FORMAT, 0x11U), /* 2ch 16-bit */

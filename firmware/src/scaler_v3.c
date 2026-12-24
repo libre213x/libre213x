@@ -260,6 +260,11 @@ static uint16_t s_div_num32(uint16_t d) MS_SAMEBANK
     return (sc_num32 > 0xFFFFUL) ? 0xFFFFU : (uint16_t)sc_num32;
 }
 
+static uint16_t s_div_1m(uint16_t d) MS_SAMEBANK
+{
+    return (uint16_t)(1000000UL / (uint32_t)d);
+}
+
 static uint16_t s_prop_scale(uint16_t a, uint16_t b, uint16_t d) MS_SAMEBANK
 {
     if (b == d && sc_prop_round == 0U)
@@ -451,7 +456,7 @@ static void s_aspect_fill_sdram(void) MS_SAMEBANK
     }
 }
 
-void scaler_aspect_refill(void) MS_SAMEBANK
+void scaler_aspect_refill(void)
 {
     if (sc_aspect_pad == 0U || signal_present == 0U)
         return;
@@ -518,7 +523,7 @@ static void s_mjpeg_tick_setup(uint8_t fps, uint8_t single_2m) MS_SAMEBANK
 {
     if (fps == 0U)
         fps = 60U;
-    sc_num32 = (1000000UL / (uint32_t)fps) * 150UL;
+    sc_num32 = (uint32_t)s_div_1m(fps) * 150UL;
     sc_den32 = (sc_num32 > 62500UL) ? (sc_num32 - 62500UL) : sc_num32;
 
     xcopy(&XBYTE[REG_S_MJPEG_TICK_BASE], (const __xdata uint8_t *)&sc_num32, 4U);
@@ -696,9 +701,7 @@ static void scaler_apply_state(void) MS_SAMEBANK
             ratio = (uint16_t)sc_lim_tbl[li][0] << 4;
             if (sc_canv_w > ratio)
                 sc_canv_w = ratio;
-            ratio = (uint16_t)sc_lim_tbl[li][1] << 4;
-            if (sc_aspect_pad != 0U && cur_format == UVC_FMT_NV12 && ratio > 1360U)
-                ratio = 1360U;
+            ratio = (uint16_t)((li == 0U && sc_aspect_pad != 0U) ? 85U : sc_lim_tbl[li][1]) << 4;
             if (sc_canv_h > ratio)
                 sc_canv_h = ratio;
             hsel = sc_lim_tbl[li][2];
@@ -962,11 +965,6 @@ static void scaler_apply_state(void) MS_SAMEBANK
 }
 
 #if !MS_DEMO_HOOKS
-static uint16_t s_div_1m(uint16_t d) MS_SAMEBANK
-{
-    return (uint16_t)(1000000UL / (uint32_t)d);
-}
-
 static void s_line_us_vofs(uint16_t vact, uint16_t vofs) MS_SAMEBANK
 {
     s_mul_to_num32(s_div_1m(vact), vofs);
@@ -1246,8 +1244,6 @@ void frame_rate_apply(void)
         if (cur_format == UVC_FMT_MJPEG)
             mjpeg_encoder_setup(out_timing.hactive, out_timing.vactive, uvc_qtab_req);
         XBYTE[REG_CAP_PATH_F04C] |= 0x01U;
-        s_capture_ctl_apply();
-        XBYTE[REG_CAP_WIN_F04D]  |= 0x60U;
-        s_otg_strobe_wait();
+        s_cap_win_strobe();
     }
 }

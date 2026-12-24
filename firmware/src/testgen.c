@@ -276,14 +276,19 @@ static void tg_set_pal(uint8_t pal_id) MS_SAMEBANK
     tg_cr = tg_pal[pal_id][2];
 }
 
+static uint32_t tg_row_mul(uint16_t row) MS_SAMEBANK
+{
+    return (uint32_t)row * (uint32_t)tg_stride;
+}
+
 static void tg_row_ya(uint16_t row) MS_SAMEBANK
 {
-    tg_ya = (uint32_t)row * (uint32_t)tg_stride;
+    tg_ya = tg_row_mul(row);
 }
 
 static void tg_row_uva(uint16_t row) MS_SAMEBANK
 {
-    tg_uva = (uint32_t)row * (uint32_t)tg_stride;
+    tg_uva = tg_row_mul(row);
 }
 
 static void tg_ya_add16(uint16_t v) MS_SAMEBANK
@@ -459,9 +464,9 @@ static void tg_draw_checker(void) MS_SAMEBANK
         tg_ry0 = tg_t3;
         tg_rh  = (uint16_t)(tg_h - tg_t3);
         for (tg_t4 = tg_t6; tg_t4 < tg_t7; tg_t4 += 4U) {
-            uint16_t rem = (uint16_t)(tg_t7 - tg_t4);
+            tg_t2 = (uint16_t)(tg_t7 - tg_t4);
             tg_rx0 = tg_t4;
-            tg_rw  = (rem >= 4U) ? 4U : rem;
+            tg_rw  = (tg_t2 >= 4U) ? 4U : tg_t2;
             tg_set_pal((((tg_t4 - tg_t6) & 4U) == 0U) ? tg_b2 : tg_b3);
             tg_fill_rect();
         }
@@ -552,6 +557,8 @@ static void tg_draw_glyph(uint8_t ch) MS_SAMEBANK
     tg_gi = tg_font_lookup(ch);
     tg_cb = 128U;
     tg_cr = 128U;
+    tg_rw = (uint16_t)tg_b2;
+    tg_rh = (uint16_t)tg_b3;
     tg_t2 = tg_t1;
     tg_gbit = 1U;
     for (tg_gr = 0U; tg_gr < 7U; tg_gr++) {
@@ -561,8 +568,6 @@ static void tg_draw_glyph(uint8_t ch) MS_SAMEBANK
             tg_l1 = tg_l0;
             tg_rx0 = tg_uy0;
             tg_ry0 = tg_t2;
-            tg_rw  = (uint16_t)tg_b2;
-            tg_rh  = (uint16_t)tg_b3;
             tg_fill_rect();
             tg_uy0 += (uint16_t)tg_b2;
         }
@@ -590,13 +595,8 @@ static void tg_avsync_draw_counter(uint16_t fnum, uint8_t mod60) MS_SAMEBANK
     }
     tg_str[6] = (uint8_t)('0' + (uint8_t)v);
     tg_str[7] = ' ';
-    d = 0U;
-    while (mod60 >= 10U) {
-        mod60 -= 10U;
-        d++;
-    }
-    tg_str[8] = (uint8_t)('0' + d);
-    tg_str[9] = (uint8_t)('0' + mod60);
+    tg_str[8] = (uint8_t)('0' + mod60 / 10U);
+    tg_str[9] = (uint8_t)('0' + mod60 % 10U);
     tg_str[10] = '/';
     tg_str[11] = '6';
     tg_str[12] = '0';
@@ -689,13 +689,12 @@ static void tg_draw_avsync_init(void) MS_SAMEBANK
 
 static void tg_read_live_osd_row(void) MS_SAMEBANK
 {
-    uint8_t shift;
+    uint16_t bofs = (uint16_t)(tg_t4 * (uint16_t)OSD_LIVE_ROW_BYTES);
+    uint8_t shift = (uint8_t)bofs & 3U;
     uint8_t out_i = 0U;
     uint8_t k;
 
-    tg_ya = (uint32_t)tg_t4 * (uint32_t)OSD_LIVE_ROW_BYTES;
-    tg_wa = OSD_LIVE_WORD_BASE + (tg_ya >> 2);
-    shift = (uint8_t)((uint8_t)tg_ya & 3U);
+    tg_wa = OSD_LIVE_WORD_BASE + (uint32_t)(bofs >> 2);
 
     while (out_i < OSD_LIVE_ROW_BYTES) {
         tg_set_addr_wa();
@@ -713,7 +712,7 @@ static void tg_draw_live_osd_row_nv12(void) MS_SAMEBANK
     tg_b2 = ((tg_t5 & 1U) == 0U) ? 1U : 0U;
 
     tg_row_ya(tg_t5);
-    tg_ya += (uint32_t)(tg_t1 >> 2);
+    tg_ya_add16(tg_t1 >> 2);
     tg_row_uva(tg_t5 >> 1);
     tg_uva += (uint32_t)(tg_t1 >> 2);
     tg_uva += TESTGEN_NV12_UV_BASE;
@@ -745,7 +744,8 @@ static void tg_draw_live_osd_row_yuy2(void) MS_SAMEBANK
     uint8_t col;
     uint8_t lim = (uint8_t)(tg_t0 >> 1);
 
-    tg_ya = (uint32_t)tg_t5 * (uint32_t)tg_stride + (uint32_t)(tg_t1 >> 1);
+    tg_row_ya(tg_t5);
+    tg_ya_add16(tg_t1 >> 1);
     tg_sd[1] = 0x80U;
     tg_sd[3] = 0x80U;
     for (col = 0U; col < lim; col++) {

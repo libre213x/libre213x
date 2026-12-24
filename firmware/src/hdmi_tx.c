@@ -86,17 +86,16 @@ void hdmi_tx_set_audio_rate(uint8_t iec_fs)
     uint8_t sel = 0x04U;
 
 #if MS_TX_CTRL_CAPABLE && MS_TX_AUD_SRC_CAPABLE
-    if (tx_ctrl.aud_src != TX_AUD_SRC_HDMI) {
-        XBYTE[REG_TX_AUD_RATE] = (XBYTE[REG_TX_AUD_RATE] & 0x80U) | 0x04U;
-        return;
-    }
+    if (tx_ctrl.aud_src == TX_AUD_SRC_HDMI)
 #endif
-    while (i-- != 0U) {
-        if (e->iec_fs == iec_fs) {
-            sel = e->tx_sel;
-            break;
+    {
+        while (i-- != 0U) {
+            if (e->iec_fs == iec_fs) {
+                sel = e->tx_sel;
+                break;
+            }
+            e++;
         }
-        e++;
     }
     XBYTE[REG_TX_AUD_RATE] = (XBYTE[REG_TX_AUD_RATE] & 0x80U) | sel;
 }
@@ -343,6 +342,8 @@ void hdmi_tx_apply_audio_src(void)
 }
 #endif
 
+static void tx_apply_avmute(void) MS_SAMEBANK;
+
 void hdmi_tx_ctrl_sync(uint8_t dirty)
 {
 #if MS_TX_AUD_SRC_CAPABLE
@@ -358,8 +359,12 @@ void hdmi_tx_ctrl_sync(uint8_t dirty)
         hdmi_tx_sync_drm();
     if ((dirty & TX_DIRTY_AUD_VOL) != 0U && tx_active != 0U)
         hdmi_tx_apply_audio_vol();
-    if ((dirty & TX_DIRTY_BLANK) != 0U)
-        tx_apply_blank_for(tx_active);
+    if ((dirty & TX_DIRTY_BLANK) != 0U) {
+        if (tx_active != 0U)
+            tx_apply_avmute();
+        else
+            tx_apply_blank_for(0U);
+    }
 }
 #endif
 

@@ -146,10 +146,8 @@ static uint8_t edid_stage_valid(void) MS_SAMEBANK
 {
     uint8_t i;
 
-    if (XBYTE[XRAM_EDID_STAGE] != 0x00U || XBYTE[XRAM_EDID_STAGE + 7U] != 0x00U)
-        return 0U;
-    for (i = 1U; i < 7U; i++) {
-        if (XBYTE[XRAM_EDID_STAGE + i] != 0xFFU)
+    for (i = 0U; i < 8U; i++) {
+        if (XBYTE[XRAM_EDID_STAGE + i] != ((i == 0U || i == 7U) ? 0x00U : 0xFFU))
             return 0U;
     }
 

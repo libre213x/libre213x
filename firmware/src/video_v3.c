@@ -277,14 +277,8 @@ static __xdata uint8_t  s_gl_arm_due;
 
 static void otg_write_wins_s(void) MS_SAMEBANK
 {
-    uint8_t i;
-
-    for (i = 0U; i < 4U; i++) {
-        uint16_t off = (uint16_t)i << 1;
-
-        reg_write_le16((uint16_t)(REG_S_OTG_WIN2 + off), s_otg_win[i]);
-        reg_write_le16((uint16_t)(REG_S_OTG_WIN1 + off), s_otg_win[i]);
-    }
+    xcopy(&XBYTE[REG_S_OTG_WIN1], (const __xdata uint8_t *)s_otg_win, 8U);
+    xcopy(&XBYTE[REG_S_OTG_WIN2], (const __xdata uint8_t *)s_otg_win, 8U);
 }
 
 void out_timing_apply(const __xdata struct video_timing *t)
@@ -508,7 +502,7 @@ void pixclk_set_s_10k(uint16_t clk_10k)
 }
 
 /* Matches scaler_apply_state() transparent RGB24 bypass condition (0xF136=0x0C). */
-uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK
+uint8_t s_rgb24_bypass_active(void)
 {
     uint8_t pu_neutral;
 
@@ -526,7 +520,7 @@ uint8_t s_rgb24_bypass_active(void) MS_SAMEBANK
             && cfg_live.rgb_limit != 2U) ? 1U : 0U;
 }
 
-void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s) MS_SAMEBANK
+void s_rgb24_bypass_sync_pu(uint8_t b, uint8_t c, uint8_t h, uint8_t s)
 {
     uint16_t tol;
     uint8_t want_bp = 0U;
@@ -566,7 +560,7 @@ static const __code struct reg8_op vid_s_win_init_seq[] = {
     REG8_W(REG_RX_WIN3_END + 2U,   0x1FU),
 };
 
-void video_hw_pre_rx_init(void) MS_SAMEBANK
+void video_hw_pre_rx_init(void)
 {
     pixel_clk_rate = 16000U;
     reg_apply_seq(vid_s_pre_seq, REG_SEQ_LEN(vid_s_pre_seq));
@@ -574,13 +568,13 @@ void video_hw_pre_rx_init(void) MS_SAMEBANK
     pll_s_program(2U, 20000U);
 }
 
-void video_hw_post_rx_init(void) MS_SAMEBANK
+void video_hw_post_rx_init(void)
 {
     (void)source_scan();
     reg_apply_seq(vid_s_win_init_seq, REG_SEQ_LEN(vid_s_win_init_seq));
 }
 
-void video_hw_idle_park(void) MS_SAMEBANK
+void video_hw_idle_park(void)
 {
     XBYTE[REG_CLK_GATE] |= 0x3FU;
     /* Gate PLL2/PLL3 off after initial SDRAM calibration until a stream starts. */
@@ -605,7 +599,7 @@ static const __code struct reg8_op vid_s_rst_mid_seq[] = {
     REG8_CLR(REG_CAP_HOLD_F050, 0x01U),
 };
 
-static void s_cap_win_strobe(void) MS_SAMEBANK
+void s_cap_win_strobe(void) MS_SAMEBANK
 {
     s_capture_ctl_apply();
     XBYTE[REG_CAP_WIN_F04D] |= 0x60U;

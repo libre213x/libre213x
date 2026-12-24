@@ -427,13 +427,11 @@ static void vendor_cmd_exec(void) MS_NONBANKED
         uint8_t want = 0U;
 
         if (cmd_buf[1] > 1U) {
-#if MS_IS_S_SERIES
             if (recovery_mode
                 && cmd_buf[1] == 0x5AU
                 && cmd_buf[2] == 0xA5U
                 && cmd_buf[3] == 0x3CU)
                 cold_reset_pending = 1U;
-#endif
             return;
         }
         if (cmd_buf[1] != 0U) {
@@ -731,6 +729,14 @@ void hid_sdram_stream_feed(const __xdata uint8_t *src, uint8_t len) MS_NONBANKED
 }
 #endif
 
+#if MS_IS_S_SERIES && !MS_DEMO_HOOKS
+static uint8_t hid_osd_rx_ready(void) MS_NONBANKED
+{
+    return (osd_rx_armed != 0U && osd_rx_rem != 0U && osd_sdram_wake_req == 0U
+            && (XBYTE[REG_SYS_F003] & 0x40U) != 0U && setup.wLength >= 2U) ? 1U : 0U;
+}
+#endif
+
 static void hid_bulk_out(void) MS_NONBANKED
 {
     uint16_t rem;
@@ -758,8 +764,7 @@ static void hid_bulk_out(void) MS_NONBANKED
     }
 #elif MS_IS_S_SERIES
     if (!recovery_mode) {
-        if (osd_rx_armed == 0U || osd_rx_rem == 0U || osd_sdram_wake_req != 0U
-            || (XBYTE[REG_SYS_F003] & 0x40U) == 0U || setup.wLength < 2U)
+        if (hid_osd_rx_ready() == 0U)
             goto stall;
         if (dwc.ep0_bulk == 2U)
             dma_ofs = DMA_EP0_IN_BUF;
@@ -822,6 +827,14 @@ static void hid_bulk_out(void) MS_NONBANKED
         dma_ofs += 256U;
     }
 }
+
+#if MS_IS_S_SERIES
+static uint8_t hid_feat1_bad(void) MS_NONBANKED
+{
+    return (setup.wValue != HID_REPORT_FEATURE_1
+            || setup.wLength < 9U || setup.wLength > 4096U) ? 1U : 0U;
+}
+#endif
 
 static void hid_stage_numbered_reply(void) MS_NONBANKED
 {
@@ -897,9 +910,8 @@ void hid_class_setup(void) MS_NONBANKED
                 goto stall;
 #elif MS_IS_S_SERIES
             if (!recovery_mode) {
-                if (osd_rx_armed == 0U || osd_rx_rem == 0U || osd_sdram_wake_req != 0U
-                    || (XBYTE[REG_SYS_F003] & 0x40U) == 0U || usb_disconnecting() != 0U
-                    || setup.wLength < 2U || setup.wLength > max_rep)
+                if (hid_osd_rx_ready() == 0U || usb_disconnecting() != 0U
+                    || setup.wLength > max_rep)
                     goto stall;
                 if (setup.wLength <= 2048U) {
                     dwc.ep0_bulk = 2U;
@@ -928,9 +940,14 @@ void hid_class_setup(void) MS_NONBANKED
 #endif
         /* Strictly STALL wValue == 0x0300 and malformed reports with 0 SPI writes.
          * Accept padded SET_REPORT(0x0301) up to 4096 B from OS HID stacks. */
+#if MS_IS_S_SERIES
+        if (hid_feat1_bad() != 0U)
+            goto stall;
+#else
         if (setup.wValue != HID_REPORT_FEATURE_1
             || setup.wLength < 9U || setup.wLength > 4096U)
             goto stall;
+#endif
         if (setup.wLength > dwc.eps[0].maxpacket) {
 #if MS_IS_S_SERIES
             if (!recovery_mode && (stream_live != 0U || video_running != 0U))
@@ -964,10 +981,8 @@ void hid_class_out_complete(void) MS_NONBANKED
 {
     uint8_t i;
 
-    if (setup.bRequest != HID_REQ_SET_REPORT) {
-        dwc.ep0_stall = 1U;
-        return;
-    }
+    if (setup.bRequest != HID_REQ_SET_REPORT)
+        goto stall;
 
     /* Ignore further vendor/bulk SET_REPORT traffic once re-enum or cold reset is armed. */
     if (usb_disconnecting() != 0U)
@@ -995,20 +1010,19 @@ void hid_class_out_complete(void) MS_NONBANKED
 #endif
     {
 #if MS_IS_S_SERIES
-        if (setup.wValue != HID_REPORT_FEATURE_1
-            || setup.wLength < 9U || setup.wLength > 4096U) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (hid_feat1_bad() != 0U)
+            goto stall;
 #endif
         dma_read_xdata(dwc.ep0_bulk ? DMA_HID_BULK_OUT : DMA_EP0_OUT_BUF, hid_rx, 9U);
-        if (hid_rx[0] != 0x01U) {
-            dwc.ep0_stall = 1U;
-            return;
-        }
+        if (hid_rx[0] != 0x01U)
+            goto stall;
         for (i = 0U; i < 8U; i++)
             cmd_buf[i] = hid_rx[1U + i];
     }
 
     vendor_cmd_exec();
+    return;
+
+stall:
+    dwc.ep0_stall = 1U;
 }
