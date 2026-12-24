@@ -192,6 +192,32 @@ class CheckStaticHardeningTests(unittest.TestCase):
         with self.assertRaisesRegex(FwtoolError, r"MS_CAP_FLASH_SAVE"):
             check_static.check_mscf(code_bad, bin_bad, syms_bad, False)
 
+    def test_v2_cold_rst_bounds_and_overlap(self) -> None:
+        ok_syms = {"_crt_cold_reset_handoff": 0xFBE9}
+        ok_areas = {
+            "CSEG": (0x009F, 0xEDEF),
+            "CONST": (0xEE8E, 0x0CCF),
+            "XINIT": (0xFB5D, 0x0001),
+            "COLD_RST": (0xFBE9, 0x0016),
+        }
+        self.assertEqual(check_static.check_v2_cold_rst(ok_syms, ok_areas), (0xFBE9, 0xFBFF, 139))
+
+        low_areas = dict(ok_areas, COLD_RST=(0xDA77, 0x0016))
+        with self.assertRaisesRegex(FwtoolError, r"below 0xFB00"):
+            check_static.check_v2_cold_rst({"_crt_cold_reset_handoff": 0xDA77}, low_areas)
+
+        unpinned_areas = dict(ok_areas, COLD_RST=(0xFB80, 0x0016))
+        with self.assertRaisesRegex(FwtoolError, r"expected pinned 0xFBE9"):
+            check_static.check_v2_cold_rst({"_crt_cold_reset_handoff": 0xFB80}, unpinned_areas)
+
+        over_limit_areas = dict(ok_areas, COLD_RST=(0xFBE9, 0x0018))
+        with self.assertRaisesRegex(FwtoolError, r"exceeds 0xFC00"):
+            check_static.check_v2_cold_rst(ok_syms, over_limit_areas)
+
+        overlap_areas = dict(ok_areas, XINIT=(0xFBE9, 0x0001))
+        with self.assertRaisesRegex(FwtoolError, r"overlaps COLD_RST"):
+            check_static.check_v2_cold_rst(ok_syms, overlap_areas)
+
     @staticmethod
     def _build_isr_fixture_asm(
         helper0_body: str = "\tret",

@@ -162,7 +162,7 @@ On V2, `0xD040..0xD063` also holds SDRAM Window 2 (relocated to `0xF860..0xF89F`
 | `0xD091` | `REG_ASP_MCLK_BY_800` | LE16 R/W | `MCLK / 800` (e.g. `0x3C00` for 12.288 MHz) |
 | `0xD093` | `REG_ASP_MCLK_RATIO` | 8b R/W | `[1:0]` 8.192 MHz shift, `[6:4]` `log2(MCLK / (64 * fs))` |
 | `0xD095` | `(V3 ASP init)` | V3, `[5]` R/W | Bit `[5]` cleared during S-series ASP init |
-| `0xD096` | `REG_ASP_FORMAT` | 8b R/W | `[2:0]` channels (`0..3` = 1/2/6/8 ch), `[6:4]` bit width (`0..3` = 8/16/24/32 bit, `0x11` MS2131 / `0x21` MS2131S) |
+| `0xD096` | `REG_ASP_FORMAT` | 8b R/W | `[2:0]` channels (`0..3` = 1/2/6/8 ch), `[6:4]` bit width (`0..3` = 8/16/24/32 bit; `0x21` 24-bit 2ch with `MS_HAS_EXT_CODEC=1` on MS2131/MS2131S, `0x11` 16-bit 2ch otherwise) |
 | `0xD097..0xD09A` | `(ASP channel map)` | 4 B R/W | ASP I2S/SPDIF channel nibble map (reset `10 32 54 76`) |
 | `0xD09B` | `REG_ASP_D09B` | 8b R/W | ASP configuration byte (written `0xFF`) |
 | `0xD09C` | `REG_ASP_D09C` | V2, `[3]` R/W | Aux control (bit `[3]` set on init) |

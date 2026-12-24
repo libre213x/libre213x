@@ -242,7 +242,7 @@ Enabling S/PDIF output unmasks the RX audio bus, configures ASP clocks and frami
 2. **Load ASP framing defaults**: Keep channel map `0xD097..0xD09A` at reset (`10 32 54 76`) and write the framing registers in the table below.
 3. **Assert reset and power on**: Hold ASP in reset (`0xF00C &= ~0x20`) and clear power-down bits (`0xF015 &= ~0x14`). Enable clocks and power (`0xF004 |= 0x20`, `0xF005 |= 0x10`).
 4. **Switch `REG_ASP_CTRL` (`0xD090`) to run mode**: Move from reset `0x01` to `0x02`. Set `|= 0x02` first, then clear `&= ~0x01`.
-5. **Program clocks and enable output**: Write `0xD091..0xD093` and set `REG_ASP_FORMAT` (`0xD096`: `0x11` 16-bit 2ch on MS2131, `0x21` 24-bit 2ch on MS2131S). Release reset (`0xF00C |= 0x20`) and enable output (`0xD09C |= 0x08`).
+5. **Program clocks and enable output**: Write `0xD091..0xD093` and set `REG_ASP_FORMAT` (`0xD096`: `0x21` 24-bit 2ch when `MS_HAS_EXT_CODEC=1` on MS2131 and MS2131S, matching CJC8988 `R7=0x0A`, or `0x11` 16-bit 2ch when `MS_HAS_EXT_CODEC=0`). Release reset (`0xF00C |= 0x20`) and enable output (`0xD09C |= 0x08`).
 6. **Route pin 73**: Clear `REG_PIN_MUX` (`0xF01F[6:5]`) while keeping bit 4 (`0x10`, SPI mux) set. Clear `0xF01D[3:0]` from `0x2` to `0x0`.
 
 | Register | Value |
@@ -255,7 +255,7 @@ Enabling S/PDIF output unmasks the RX audio bus, configures ASP clocks and frami
 | `0xD0AB` | `0x03` |
 | `0xD0AC` | `0x00` |
 
-Disabling S/PDIF reverses `0xD090`, `0xD09C`, and `0xD0AA` when `MS_HAS_EXT_CODEC=0`. When `MS_HAS_EXT_CODEC=1` (MS2131 and MS2131S), ASP starts in `audio_init()` after AUPLL divider configuration and remains active unconditionally across init and rate changes to keep CJC8988 I2S clocks running (`REG_ASP_FORMAT` = `0x11` on MS2131, `0x21` on MS2131S), so disabling S/PDIF only returns `0xF01D[3:0]` to `0x2`.
+Disabling S/PDIF reverses `0xD090`, `0xD09C`, and `0xD0AA` when `MS_HAS_EXT_CODEC=0`. When `MS_HAS_EXT_CODEC=1` (MS2131 and MS2131S), ASP starts in `audio_init()` after AUPLL divider configuration and remains active unconditionally across init and rate changes to keep CJC8988 I2S clocks running (`REG_ASP_FORMAT` = `0x21` 24-bit 2ch on both MS2131 and MS2131S), so disabling S/PDIF only returns `0xF01D[3:0]` to `0x2`.
 
 ## External CJC8988 Analog Codec
 

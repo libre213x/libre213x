@@ -4265,15 +4265,15 @@ mod tests {
         m.xwrite(&mut cpu, 0xF21B, 0x00);
         m.xwrite(&mut cpu, 0xF20E, 0x18);
         m.xwrite(&mut cpu, 0xF00B, 0xFC);
-        cpu.cur_pc = 0xFBE6;
+        cpu.cur_pc = 0xFBE9;
         m.xwrite(&mut cpu, 0xFF13, 0x00);
-        cpu.cur_pc = 0xFBF1;
-        m.xwrite(&mut cpu, 0xFF12, 0x00);
         cpu.cur_pc = 0xFBF4;
+        m.xwrite(&mut cpu, 0xFF12, 0x00);
+        cpu.cur_pc = 0xFBF7;
         m.xwrite(&mut cpu, 0xFF11, 0x00);
         assert!(m.v2_maskrom_remap_hazard.is_none());
         assert!(m.cold_reset_triggered.is_none());
-        cpu.cur_pc = 0xFBFB;
+        cpu.cur_pc = 0xFBFC;
         m.xwrite(&mut cpu, 0xFFFF, 0x01);
         assert!(m.cold_reset_triggered.is_some());
 

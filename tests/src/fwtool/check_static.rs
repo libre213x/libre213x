@@ -169,6 +169,8 @@ const EXPECTED_VECTORS: &[(usize, &str)] = &[
 ];
 
 const XU_GUID: &[u8] = b"MS213XCFGXU00001";
+const V2_COLD_RST_MIN: u32 = 0xFB00;
+const V2_COLD_RST_ADDR: u32 = 0xFBE9;
 const MAX_BSEG_BITS: u32 = 0x10;
 const MAX_BSEG_BYTES: u32 = 2;
 const MIN_FREE_STACK_BYTES: usize = 80;
@@ -216,6 +218,64 @@ fn check_bseg(
         )));
     }
     Ok((l_bseg, l_bseg_bytes))
+}
+
+fn check_v2_cold_rst(
+    syms: &BTreeMap<String, u32>,
+    areas: &BTreeMap<String, (u32, u32)>,
+) -> Result<(u32, u32, u32), FwtoolError> {
+    let &(cold_start, cold_len) = areas
+        .get("COLD_RST")
+        .ok_or_else(|| check_err("V2 COLD_RST area missing from .map"))?;
+    if cold_len == 0 {
+        return Err(check_err("V2 COLD_RST area is empty"));
+    }
+    let cold_end = cold_start + cold_len;
+    if cold_start < V2_COLD_RST_MIN {
+        return Err(check_err(format!(
+            "V2 COLD_RST at 0x{cold_start:04X} is below 0x{V2_COLD_RST_MIN:04X} (overlaps V2 Mask ROM)"
+        )));
+    }
+    if cold_start != V2_COLD_RST_ADDR {
+        return Err(check_err(format!(
+            "V2 COLD_RST at 0x{cold_start:04X}, expected pinned 0x{V2_COLD_RST_ADDR:04X}"
+        )));
+    }
+    if cold_end > V2_MAX_CODE_LEN as u32 {
+        return Err(check_err(format!(
+            "V2 COLD_RST end 0x{cold_end:04X} exceeds 0x{V2_MAX_CODE_LEN:04X} limit"
+        )));
+    }
+    let &handoff = syms
+        .get("_crt_cold_reset_handoff")
+        .ok_or_else(|| check_err("V2 _crt_cold_reset_handoff symbol missing from .map"))?;
+    if handoff != cold_start {
+        return Err(check_err(format!(
+            "V2 _crt_cold_reset_handoff at 0x{handoff:04X} != COLD_RST start 0x{cold_start:04X}"
+        )));
+    }
+
+    let mut body_end = 0u32;
+    for area_name in [
+        "HOME", "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5", "GSINIT",
+        "GSFINAL", "CSEG", "CONST", "XINIT",
+    ] {
+        if let Some(&(lo, ln)) = areas.get(area_name) {
+            if ln > 0 {
+                let end = lo + ln;
+                if end > cold_start {
+                    return Err(check_err(format!(
+                        "V2 area {area_name} end 0x{end:04X} overlaps COLD_RST at 0x{cold_start:04X}"
+                    )));
+                }
+                if end > body_end {
+                    body_end = end;
+                }
+            }
+        }
+    }
+
+    Ok((cold_start, cold_end, cold_start - body_end))
 }
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, FwtoolError> {
@@ -1339,7 +1399,7 @@ fn run_v2(
             "invalid code_len {code_len} (0x{code_len:04X})"
         )));
     }
-    let free_rom = V2_MAX_CODE_LEN - code_len;
+    let (cold_start, cold_end, cold_gap) = check_v2_cold_rst(&syms, &areas)?;
 
     for &(vec, name) in EXPECTED_VECTORS {
         let &sym_addr = syms.get(name).ok_or_else(|| {
@@ -1388,7 +1448,7 @@ fn run_v2(
     );
 
     println!(
-        "PASS static checks: code={code_len}B (0x{code_len:04X}, free_rom={free_rom}B) \
+        "PASS static checks: code={code_len}B (0x{code_len:04X}) COLD_RST=0x{cold_start:04X}..0x{cold_end:04X}(gap={cold_gap}B) \
          XSEG={l_xseg}B XISEG={l_xiseg}B \
          XRAM_end=0x{xram_end:04X} PSEG={l_pseg}B BSEG={l_bseg}b({l_bseg_bytes}B) stack_start=0x{stack_start:02X} free_stack={free_stack}B \
          movx_ri=0 isr_vecs=4/4 usb_isr_fns={usb_isr_reach}(oseg=0,lib=0) \
@@ -1956,6 +2016,61 @@ BSEG_BYTES                         00000020    00000003 =           3. bytes (RE
         let (code_bad, bin_bad, syms_bad) = build(0x81);
         let err = check_mscf(&code_bad, &bin_bad, &syms_bad, false).unwrap_err();
         assert!(err.to_string().contains("MS_CAP_FLASH_SAVE"));
+    }
+
+    #[test]
+    fn enforces_v2_cold_rst_bounds_and_overlap() {
+        let mut syms = BTreeMap::new();
+        syms.insert("_crt_cold_reset_handoff".to_string(), 0xFBE9);
+        let mut areas = BTreeMap::new();
+        areas.insert("CSEG".to_string(), (0x009F, 0xEDEF));
+        areas.insert("CONST".to_string(), (0xEE8E, 0x0CCF));
+        areas.insert("XINIT".to_string(), (0xFB5D, 0x0001));
+        areas.insert("COLD_RST".to_string(), (0xFBE9, 0x0016));
+        assert_eq!(
+            check_v2_cold_rst(&syms, &areas).unwrap(),
+            (0xFBE9, 0xFBFF, 139)
+        );
+
+        let mut low_areas = areas.clone();
+        low_areas.insert("COLD_RST".to_string(), (0xDA77, 0x0016));
+        let mut low_syms = BTreeMap::new();
+        low_syms.insert("_crt_cold_reset_handoff".to_string(), 0xDA77);
+        assert!(
+            check_v2_cold_rst(&low_syms, &low_areas)
+                .unwrap_err()
+                .to_string()
+                .contains("below 0xFB00")
+        );
+
+        let mut unpinned_areas = areas.clone();
+        unpinned_areas.insert("COLD_RST".to_string(), (0xFB80, 0x0016));
+        let mut unpinned_syms = BTreeMap::new();
+        unpinned_syms.insert("_crt_cold_reset_handoff".to_string(), 0xFB80);
+        assert!(
+            check_v2_cold_rst(&unpinned_syms, &unpinned_areas)
+                .unwrap_err()
+                .to_string()
+                .contains("expected pinned 0xFBE9")
+        );
+
+        let mut over_areas = areas.clone();
+        over_areas.insert("COLD_RST".to_string(), (0xFBE9, 0x0018));
+        assert!(
+            check_v2_cold_rst(&syms, &over_areas)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds 0xFC00")
+        );
+
+        let mut overlap_areas = areas;
+        overlap_areas.insert("XINIT".to_string(), (0xFBE9, 0x0001));
+        assert!(
+            check_v2_cold_rst(&syms, &overlap_areas)
+                .unwrap_err()
+                .to_string()
+                .contains("overlaps COLD_RST")
+        );
     }
 
     fn build_isr_fixture_asm(helper0_body: &str, extra: &str, module: &str, area: &str) -> String {

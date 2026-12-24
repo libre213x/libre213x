@@ -91,7 +91,7 @@ All four chips share the same RAM-copy boot model and package limits:
 
 - **RAM-copy boot (no XIP)**: At reset, the Mask ROM copies the firmware payload from external SPI NOR into internal code SRAM (64 KiB flat on V2, 96 KiB banked on V3) before jumping to `CODE 0x0000`.
 - **Flash capacity limit**: Larger external SPI NOR chips expand only auxiliary asset storage (such as V3b OSD splash slots and 2-sector SPI NVS) and never increase executable code size.
-- **Cold-reset reload**: V3 S-series supports atomic Mask ROM cold reset over USB without unplugging (linking `.area COLD_RST` in high `HOME`). V2 (`MS2130`/`MS2131`) does not advertise `MS_CAP2_COLD_RESET` and uses soft `exit_hid_only()` plus a manual USB replug.
+- **Cold-reset reload**: Both V2 and V3 support atomic Mask ROM cold reset over USB without unplugging. On V2, Mask ROM is a full UVC/UAC/HID image extending past `0xE5B7` (unlike V3's small low-`HOME` Mask ROM), so V2 links the 22-byte `.area COLD_RST` pinned at `0xFBE9..0xFBFE` (`-Wl-bCOLD_RST=0xFBE9`, `< 0xFC00`) so `0xFF11 = 0` never remaps Mask ROM over the running PC before `0xFFFF = 1` fetches.
 
 ### Hardware-Absent and Silicon-Impossible Features
 
@@ -172,7 +172,7 @@ Container header fields and checksums are documented in [usb-hid-flash.md](usb-h
 ```text
 V2 Flat (MS2130 / MS2131):
   0x00000..0x0002F    48 B        Header (mirrored to XDATA 0x1FD0..0x1FFF)
-  0x00030..+N-1       <= 63 KiB   CODE 0x0000..N-1 (flat)
+  0x00030..+N-1       <= 63 KiB   CODE 0x0000..N-1 (flat, COLD_RST pinned at 0xFBE9..0xFBFE)
   +0x0000..+0x0003    4 B         Trailer (BE16 hsum16, BE16 csum16)
   0x0FC40..0x0FC47    8 B         Factory binary USB serial (0..9; 0x00FC40..0x00FFFF preserved on erase)
 

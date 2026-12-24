@@ -2213,7 +2213,7 @@ fn check14_spdif_i2s_hook(
             xs[0xD093]
         );
         ensure!(
-            xs[0xD096] == 0x11 && (xs[0xD090] & 0x03) == 0x02,
+            xs[0xD096] == 0x21 && (xs[0xD090] & 0x03) == 0x02,
             "{tag}: D096/D090 mismatch"
         );
         ensure!(
@@ -3824,157 +3824,129 @@ fn check22_m5b_v2_regressions(
     syms: &BTreeMap<String, u32>,
     target: &str,
 ) -> Result<(), EmuError> {
-    let sig_addr = *syms
-        .get("_signal_present")
-        .ok_or_else(|| EmuError::Assertion("missing _signal_present".into()))?
-        as usize;
-    let rx_st_addr = *syms
-        .get("_rx_state")
-        .ok_or_else(|| EmuError::Assertion("missing _rx_state".into()))?
-        as usize;
-    let vrun_addr = *syms
-        .get("_video_running")
-        .ok_or_else(|| EmuError::Assertion("missing _video_running".into()))?
-        as usize;
-    let slive_addr = *syms
-        .get("_stream_live")
-        .ok_or_else(|| EmuError::Assertion("missing _stream_live".into()))?
-        as usize;
+    let sym = |n: &str| {
+        syms.get(n)
+            .map(|&v| v as usize)
+            .ok_or_else(|| EmuError::Assertion(format!("missing {n}")))
+    };
+    let (sig, rx_st, vrun, slive) = (
+        sym("_signal_present")?,
+        sym("_rx_state")?,
+        sym("_video_running")?,
+        sym("_stream_live")?,
+    );
+    let enum_v2 = [
+        HostStep::control_in("dev", gd(1, 0, 18, 0)),
+        HostStep::control_in("set_addr", [0, 5, 7, 0, 0, 0, 0, 0]),
+        HostStep::control_in("set_cfg1", [0, 9, 1, 0, 0, 0, 0, 0]),
+    ];
+    let run_v2 = |spd: u8, insns: u64, body: Vec<HostStep>| -> Result<ProfileResult, EmuError> {
+        let mut s = enum_v2.to_vec();
+        s.extend(body);
+        let mut opts = ProfileOptions::v2(spd);
+        opts.max_insns = Some(insns);
+        run_profile(code, flash_bytes, s, opts)
+    };
+    let lock_c = WaitCond::new(move |c, _| c.x[sig] == 1 && c.x[rx_st] == 4);
+    let live_c =
+        WaitCond::new(move |c, _| c.x[vrun] == 1 && c.x[slive] == 1 && c.x[0xF120] == 0x89);
+    let clr_ep7: [u8; 8] = [2, 1, 0, 0, 0x83, 0, 0, 0];
 
-    // 1. V2 flash serial at 0x0FC40: valid 8-digit decimal -> ASCII; any byte > 9 -> fallback (no ':').
-    let mut flash_ok = flash_bytes.to_vec();
-    flash_ok[0x0FC40..0x0FC48].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
-    let mut flash_bad = flash_bytes.to_vec();
-    flash_bad[0x0FC40..0x0FC48].copy_from_slice(&[1, 2, 3, 4, 0x0A, 6, 7, 8]);
-    for (tag, fb, exp_exact) in [
-        ("ser_ok", &flash_ok, Some(utf16_desc("12345678"))),
-        ("ser_bad", &flash_bad, None),
+    // 1. V2 flash serial at 0x0FC40: valid 8-digit decimal -> ASCII; any byte > 9 -> fallback.
+    for (tag, ser, ok) in [
+        ("ser_ok", [1u8, 2, 3, 4, 5, 6, 7, 8], true),
+        ("ser_bad", [1, 2, 3, 4, 0x0A, 6, 7, 8], false),
     ] {
-        let script = vec![
+        let mut fb = flash_bytes.to_vec();
+        fb[0x0FC40..0x0FC48].copy_from_slice(&ser);
+        let mut opts = ProfileOptions::v2(4);
+        opts.max_insns = Some(3_000_000);
+        let s = vec![
             HostStep::control_in("dev", gd(1, 0, 18, 0)),
             HostStep::control_in("str3", gd(3, 3, 64, 0x0409)),
         ];
-        let mut opts = ProfileOptions::v2(4);
-        opts.max_insns = Some(3_000_000);
-        let res = run_profile(code, fb, script, opts)?;
+        let res = run_profile(code, &fb, s, opts)?;
         let s3 = expect_data(&res, "str3")?;
-        if let Some(exp) = exp_exact {
+        if ok {
             ensure!(
-                s3 == exp.as_slice(),
-                "{target}/{tag}: valid 0xFC40 serial mismatch: {s3:02X?}"
+                s3 == utf16_desc("12345678").as_slice(),
+                "{target}/{tag}: {s3:02X?}"
             );
         } else {
             ensure!(
                 s3 != utf16_desc("1234:678").as_slice() && s3.len() >= 18,
-                "{target}/{tag}: invalid 0xFC40 digit byte was not rejected: {s3:02X?}"
+                "{target}/{tag}: bad byte accepted"
             );
         }
     }
 
     // 2. V2 640x360 SS + HS streaming + immediate CLEAR_HALT / VS_COMMIT race.
-    let clear_halt_ep7: [u8; 8] = [0x02, 0x01, 0x00, 0x00, 0x83, 0x00, 0x00, 0x00];
-    for (label, speed, iv) in [("SS", 4u8, 166_666u32), ("HS", 3u8, 333_333u32)] {
-        let (s_360, d_360) = uvc_set(2, 0, 1, &make_vs_probe(1, 6, iv, 0), 0);
-        let (s_race, d_race) = uvc_set(2, 0, 1, &make_vs_probe(1, 6, iv, 0), 0);
-        let script = vec![
-            HostStep::control_in("dev", gd(1, 0, 18, 0)),
-            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
-            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-            HostStep::hdmi_mode("1080p60_rgb", false),
-            HostStep::hdmi_wait_cond(
-                "lock_640x360",
-                WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4),
-                2_500_000,
-            ),
-            HostStep::control_out("commit_360", s_360, d_360),
-            HostStep::ep7_in(400_000),
-            HostStep::hdmi_wait_cond(
-                "live_360",
-                WaitCond::new(move |c, _| {
-                    c.x[vrun_addr] == 1 && c.x[slive_addr] == 1 && c.x[0xF120] == 0x89
-                }),
-                1_500_000,
-            ),
-            HostStep::snapshot("s_360"),
-            // Race: CLEAR_HALT immediately followed by VS_COMMIT -> Ep7In must re-arm cleanly.
-            HostStep::control_in("clr_halt_race", clear_halt_ep7),
-            HostStep::control_out("commit_race", s_race, d_race),
-            HostStep::ep7_in(400_000),
-            HostStep::hdmi_wait_cond(
-                "live_race",
-                WaitCond::new(move |c, _| {
-                    c.x[vrun_addr] == 1 && c.x[slive_addr] == 1 && c.x[0xF120] == 0x89
-                }),
-                1_500_000,
-            ),
-            HostStep::snapshot("s_race"),
-        ];
-        let mut opts = ProfileOptions::v2(speed);
-        opts.max_insns = Some(20_000_000);
-        let res = run_profile(code, flash_bytes, script, opts)?;
-        let xs = &res.snapshot("s_360")?.x[..];
-        let xr = &res.snapshot("s_race")?.x[..];
-        ensure!(
-            r16(xs, 0xF660) == 640 && r16(xs, 0xF662) == 360 && xs[0xF120] == 0x89,
-            "{target}/{label} 640x360 stream mismatch: {}x{} F120=0x{:02X}",
-            r16(xs, 0xF660),
-            r16(xs, 0xF662),
-            xs[0xF120]
+    for (lbl, spd, iv) in [("SS", 4u8, 166_666u32), ("HS", 3, 333_333)] {
+        let res = run_v2(
+            spd,
+            20_000_000,
+            vec![
+                HostStep::hdmi_mode("1080p60_rgb", false),
+                HostStep::hdmi_wait_cond("lock", lock_c.clone(), 2_500_000),
+                uvc_set_step("c360", 2, 0, 1, &make_vs_probe(1, 6, iv, 0)),
+                HostStep::ep7_in(400_000),
+                HostStep::hdmi_wait_cond("live_360", live_c.clone(), 1_500_000),
+                HostStep::snapshot("s_360"),
+                HostStep::control_in("clr_halt_race", clr_ep7),
+                uvc_set_step("c_race", 2, 0, 1, &make_vs_probe(1, 6, iv, 0)),
+                HostStep::ep7_in(400_000),
+                HostStep::hdmi_wait_cond("live_race", live_c.clone(), 1_500_000),
+                HostStep::snapshot("s_race"),
+            ],
+        )?;
+        let (xs, xr) = (
+            &res.snapshot("s_360")?.x[..],
+            &res.snapshot("s_race")?.x[..],
         );
         ensure!(
-            xr[vrun_addr] == 1
-                && xr[slive_addr] == 1
+            r16(xs, 0xF660) == 640 && r16(xs, 0xF662) == 360 && xs[0xF120] == 0x89,
+            "{target}/{lbl} 640x360"
+        );
+        ensure!(
+            xr[vrun] == 1
+                && xr[slive] == 1
                 && xr[0xF120] == 0x89
                 && res.model.dwc3_violations.is_empty(),
-            "{target}/{label} EP7 CLEAR_HALT/VS_COMMIT race failed: viols={:?}",
+            "{target}/{lbl} EP7 race failed: {:?}",
             res.model.dwc3_violations
         );
     }
 
     // 3. V2 tx_apply_avmute: TX audio mute (0xFB07[2]=0x04) must NOT block fracpll_pulse_on() on unmute.
     if target == "ms2131" {
-        let tx_act_addr = *syms
-            .get("_tx_active")
-            .ok_or_else(|| EmuError::Assertion("missing _tx_active".into()))?
-            as usize;
-        let dirty_256 = build_dirty_hdmi20_edid_256();
-        let (s_aflg, d_aflg) = hid_set(0x0300, 4, &[0xA0, 0x0C, 1, 8, 0x01, 0, 0, 0]);
-        let (s_blk1, d_blk1) = hid_set(0x0300, 4, &[0xA0, 0x0C, 2, 0x01, 0, 0, 0, 0]);
-        let (s_blk0, d_blk0) = hid_set(0x0300, 4, &[0xA0, 0x0C, 2, 0x00, 0, 0, 0, 0]);
-        let script_tx = vec![
-            HostStep::control_in("dev", gd(1, 0, 18, 0)),
-            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
-            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-            HostStep::sink_hpd(true, Some(dirty_256)),
-            HostStep::hdmi_mode("1080p60_rgb", false),
-            HostStep::hdmi_wait_cond(
-                "tx_lock",
-                WaitCond::new(move |c, _| {
-                    c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4 && c.x[tx_act_addr] == 1
-                }),
-                2_500_000,
-            ),
-            HostStep::control_out("aflg1", s_aflg, d_aflg),
-            HostStep::control_in("g_aflg1", hid_get(0x0300, 4, 8)),
-            HostStep::control_out("blk1", s_blk1, d_blk1),
-            HostStep::control_in("g_blk1", hid_get(0x0300, 4, 8)),
-            HostStep::wait(50_000),
-            HostStep::snapshot("before_tx_unmute"),
-            HostStep::control_out("blk0", s_blk0, d_blk0),
-            HostStep::control_in("g_blk0", hid_get(0x0300, 4, 8)),
-            HostStep::wait(350_000),
-            HostStep::snapshot("after_tx_unmute"),
-        ];
-        let mut opts_tx = ProfileOptions::v2(4);
-        opts_tx.max_insns = Some(15_000_000);
-        let res_tx = run_profile(code, flash_bytes, script_tx, opts_tx)?;
-        let xb = &res_tx.snapshot("before_tx_unmute")?;
-        let xa = &res_tx.snapshot("after_tx_unmute")?;
+        let tx_act = sym("_tx_active")?;
+        let res_tx = run_v2(
+            4,
+            15_000_000,
+            vec![
+                HostStep::sink_hpd(true, Some(build_dirty_hdmi20_edid_256())),
+                HostStep::hdmi_mode("1080p60_rgb", false),
+                HostStep::hdmi_wait_cond(
+                    "tx_lock",
+                    WaitCond::new(move |c, _| c.x[sig] == 1 && c.x[rx_st] == 4 && c.x[tx_act] == 1),
+                    2_500_000,
+                ),
+                hid_set_step("aflg1", 0x0300, 4, &[0xA0, 0x0C, 1, 8, 1, 0, 0, 0]),
+                HostStep::control_in("g_aflg1", hid_get(0x0300, 4, 8)),
+                hid_set_step("blk1", 0x0300, 4, &[0xA0, 0x0C, 2, 1, 0, 0, 0, 0]),
+                HostStep::control_in("g_blk1", hid_get(0x0300, 4, 8)),
+                HostStep::wait(50_000),
+                HostStep::snapshot("b_unmute"),
+                hid_set_step("blk0", 0x0300, 4, &[0xA0, 0x0C, 2, 0, 0, 0, 0, 0]),
+                HostStep::control_in("g_blk0", hid_get(0x0300, 4, 8)),
+                HostStep::wait(350_000),
+                HostStep::snapshot("a_unmute"),
+            ],
+        )?;
+        let (xb, xa) = (res_tx.snapshot("b_unmute")?, res_tx.snapshot("a_unmute")?);
         ensure!(
-            (xb.x[0xFB07] & 0x06) == 0x06 && (xa.x[0xFB07] & 0x06) == 0x04,
-            "{target}: tx_apply_avmute audio-mute mask mismatch FB07: before=0x{:02X} after=0x{:02X}",
-            xb.x[0xFB07],
-            xa.x[0xFB07]
+            (xb.x[0xFB07] & 6) == 6 && (xa.x[0xFB07] & 6) == 4,
+            "{target}: FB07 mismatch"
         );
         let pulses = res_tx
             .model
@@ -3982,115 +3954,73 @@ fn check22_m5b_v2_regressions(
             .iter()
             .filter(|&&(ic, _, _)| ic > xb.ic && ic <= xa.ic)
             .count();
-        ensure!(
-            pulses == 4,
-            "{target}: tx_apply_avmute did not pulse fracpll when 0xFB07[2]=1: writes={pulses}"
-        );
+        ensure!(pulses == 4, "{target}: fracpll writes={pulses}");
     }
 
-    // 4. V2 scaler_v2.c out_timing.vfreq before v2_ll_rate_match():
-    //    low_latency=1 + 1080p50 in @ 50 fps out -> single-buf genlock (0xF58E & 0x22 == 0x20),
-    //    switching out to 60 fps drops genlock (!= 0x20).
-    let (s_ll1, d_ll1) = hid_set(0x0300, 4, &[0xA0, 0x03, 22, 1, 0, 0, 0, 0]);
-    let (s_c50, d_c50) = uvc_set(2, 0, 1, &make_vs_probe(1, 1, 200_000, 0), 0);
-    let (s_c60, d_c60) = uvc_set(2, 0, 1, &make_vs_probe(1, 1, 166_666, 0), 0);
-    let script_ll = vec![
-        HostStep::control_in("dev", gd(1, 0, 18, 0)),
-        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        HostStep::control_out("ll1", s_ll1, d_ll1),
-        HostStep::control_in("g_ll1", hid_get(0x0300, 4, 8)),
-        HostStep::hdmi_mode("1080p50_rgb", false),
-        HostStep::hdmi_wait_cond(
-            "lock_50",
-            WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4),
-            2_500_000,
-        ),
-        HostStep::control_out("c50", s_c50, d_c50),
-        HostStep::ep7_in(400_000),
-        HostStep::hdmi_wait_cond(
-            "live_50_50",
-            WaitCond::new(move |c, _| c.x[vrun_addr] == 1 && c.x[slive_addr] == 1),
-            1_500_000,
-        ),
-        HostStep::snapshot("ll_50_50"),
-        HostStep::control_out("c60", s_c60, d_c60),
-        HostStep::hdmi_wait_cond(
-            "live_50_60",
-            WaitCond::new(move |c, _| {
-                c.x[vrun_addr] == 1 && c.x[slive_addr] == 1 && (c.x[0xF58E] & 0x22) != 0x20
-            }),
-            1_500_000,
-        ),
-        HostStep::snapshot("ll_50_60"),
-    ];
-    let mut opts_ll = ProfileOptions::v2(4);
-    opts_ll.max_insns = Some(15_000_000);
-    let res_ll = run_profile(code, flash_bytes, script_ll, opts_ll)?;
-    let x50 = &res_ll.snapshot("ll_50_50")?.x[..];
-    let x60 = &res_ll.snapshot("ll_50_60")?.x[..];
+    // 4. V2 scaler_v2.c out_timing.vfreq before v2_ll_rate_match() (50 Hz genlock -> 60 Hz non-genlock).
+    let res_ll = run_v2(
+        4,
+        15_000_000,
+        vec![
+            hid_set_step("ll1", 0x0300, 4, &[0xA0, 3, 22, 1, 0, 0, 0, 0]),
+            HostStep::control_in("g_ll1", hid_get(0x0300, 4, 8)),
+            HostStep::hdmi_mode("1080p50_rgb", false),
+            HostStep::hdmi_wait_cond("lock_50", lock_c.clone(), 2_500_000),
+            uvc_set_step("c50", 2, 0, 1, &make_vs_probe(1, 1, 200_000, 0)),
+            HostStep::ep7_in(400_000),
+            HostStep::hdmi_wait_cond(
+                "live_50",
+                WaitCond::new(move |c, _| c.x[vrun] == 1 && c.x[slive] == 1),
+                1_500_000,
+            ),
+            HostStep::snapshot("ll_50"),
+            uvc_set_step("c60", 2, 0, 1, &make_vs_probe(1, 1, 166_666, 0)),
+            HostStep::hdmi_wait_cond(
+                "live_60",
+                WaitCond::new(move |c, _| {
+                    c.x[vrun] == 1 && c.x[slive] == 1 && (c.x[0xF58E] & 0x22) != 0x20
+                }),
+                1_500_000,
+            ),
+            HostStep::snapshot("ll_60"),
+        ],
+    )?;
+    let (x50, x60) = (&res_ll.snapshot("ll_50")?.x, &res_ll.snapshot("ll_60")?.x);
     ensure!(
         (x50[0xF58E] & 0x22) == 0x20 && (x50[0xF582] & 0x80) == 0x80 && x50[0xF006] == 2,
-        "{target}: V2 low_latency 1080p50@50 genlock mismatch: F58E=0x{:02X} F582=0x{:02X} F006={}",
-        x50[0xF58E],
-        x50[0xF582],
-        x50[0xF006]
+        "{target}: ll 50Hz genlock"
     );
     ensure!(
         (x60[0xF58E] & 0x22) != 0x20,
-        "{target}: V2 low_latency 1080p50@60 stayed in single-buf genlock: F58E=0x{:02X}",
-        x60[0xF58E]
+        "{target}: ll 60Hz stayed in single-buf genlock"
     );
 
-    // 5. V2 main.c CLEAR_HALT(EP7) -> 0xFC 0x01 HID-only re-enum consumes video_stop_pending & calls video_path_stop().
-    let stop_pend_addr = *syms
-        .get("_video_stop_pending")
-        .ok_or_else(|| EmuError::Assertion("missing _video_stop_pending".into()))?
-        as usize;
-    let (s_fc1, d_fc1) = hid_set(0x0300, 4, &[0xFC, 0x01, 0, 0, 0, 0, 0, 0]);
-    let script_fc = vec![
-        HostStep::control_in("dev", gd(1, 0, 18, 0)),
-        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    // 5. V2 CLEAR_HALT(EP7) -> 0xFC 0x01 HID-only re-enum consumes video_stop_pending & calls video_path_stop().
+    let stop_pend = sym("_video_stop_pending")?;
+    let mut s_fc = enum_v2.to_vec();
+    s_fc.extend([
         HostStep::hdmi_mode("1080p60_rgb", false),
-        HostStep::hdmi_wait_cond(
-            "lock_fc",
-            WaitCond::new(move |c, _| c.x[sig_addr] == 1 && c.x[rx_st_addr] == 4),
-            2_500_000,
-        ),
+        HostStep::hdmi_wait_cond("lock_fc", lock_c, 2_500_000),
         HostStep::ep7_in(400_000),
         HostStep::hdmi_wait_cond(
             "live_fc",
-            WaitCond::new(move |c, _| c.x[vrun_addr] == 1 && c.x[slive_addr] == 1),
+            WaitCond::new(move |c, _| c.x[vrun] == 1 && c.x[slive] == 1),
             1_500_000,
         ),
-        HostStep::control_in("clr_halt_fc", clear_halt_ep7),
-        HostStep::control_out("fc_enter", s_fc1, d_fc1),
+        HostStep::control_in("clr_halt_fc", clr_ep7),
+        hid_set_step("fc_enter", 0x0300, 4, &[0xFC, 1, 0, 0, 0, 0, 0, 0]),
         HostStep::wait_reenum(2),
         HostStep::control_in("dev_rec", gd(1, 0, 18, 0)),
-        HostStep::snapshot("after_fc_rec"),
-    ];
-    let res_fc = run_flash_profile(
-        code,
-        flash_bytes,
-        script_fc,
-        false,
-        0x7F02,
-        4,
-        0xFF,
-        20_000_000,
-    )?;
-    let x_rec = &res_fc.snapshot("after_fc_rec")?.x[..];
+        HostStep::snapshot("after_fc"),
+    ]);
+    let res_fc = run_flash_profile(code, flash_bytes, s_fc, false, 0x7F02, 4, 0xFF, 20_000_000)?;
+    let x_rec = &res_fc.snapshot("after_fc")?.x;
     ensure!(
-        x_rec[vrun_addr] == 0
-            && x_rec[stop_pend_addr] == 0
-            && (x_rec[0xF00C] & 0x01) == 0
+        x_rec[vrun] == 0
+            && x_rec[stop_pend] == 0
+            && (x_rec[0xF00C] & 1) == 0
             && res_fc.model.dwc3_violations.is_empty(),
-        "{target}: CLEAR_HALT -> 0xFC reenum left video_stop_pending or video clocks active: vrun={} pend={} F00C=0x{:02X} viols={:?}",
-        x_rec[vrun_addr],
-        x_rec[stop_pend_addr],
-        x_rec[0xF00C],
-        res_fc.model.dwc3_violations
+        "{target}: CLEAR_HALT -> 0xFC reenum left video active"
     );
 
     println!(

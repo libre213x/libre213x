@@ -164,8 +164,8 @@ Modules are partitioned across `HOME` (always-mapped and ISR-reachable code) and
 |---|---|---|
 | `HOME` (startup / main) | `--model-large` (V2) / `--model-huge` (V3) | `crt_ms213x*.asm`, `main.c`, `board.c`, `reg_ops.c`, plus `board_init.c`, `mjpeg.c`, and `edid.c` (`CONST` in `HOME`) on V3 |
 | `HOME` (ISR-reachable) | `--nooverlay` (0 `OSEG`, `MS_NONBANKED`) | `irq.c`, `sfr_win.c`, `spi.c`, `dwc3.c`, `usb.c`, `usb_desc.c`, `cfg_blob.c`, `cfg.c`, `hid.c`, `uvc.c`, `uac.c`, `testgen_isr.c` and `testgen_isr_asm.asm` (V3) |
-| `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg BANK0_CONST` | `video_common.c`, `video_v2.c`/`video_v3.c`, `scaler_v2.c`/`scaler_v3.c`, plus `board_init.c`, `mjpeg.c`, `cfg_nvs.c` (V2), `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`), `edid_filter.c` (TX) |
-| `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg BANK1_CONST` | `hdmi_rx.c`, `edid.c` (`CONST` in `HOME` on V2), `audio_common.c`, `audio_v2.c`/`audio_v3.c`, `codec_v2.c` (MS2131), plus `dwc3_init.c`, `cfg_nvs.c`, `testgen.c` and `testgen_asm.asm` (V3), `codec_cjc8988.c` (MS2131S), `hdmi_tx.c` (TX) |
+| `BANK0` (V3) / flat (V2) | V3: `--codeseg BANK0 --constseg BANK0_CONST` | `video_v2.c`/`video_v3.c`, `scaler_v2.c`/`scaler_v3.c`, plus `board_init.c`, `video_common.c`, `mjpeg.c`, `cfg_nvs.c` (V2), `dwc3_init.c`, `audio_v3.c` (V3), `osd.c` (V3b) or `hud.c` (`-Dnosig=hud`), `edid_filter.c` (TX) |
+| `BANK1` (V3) / flat (V2) | V3: `--codeseg BANK1 --constseg BANK1_CONST` | `hdmi_rx.c`, `edid.c` (`CONST` in `HOME` on V2), `audio_common.c`, `audio_v2.c`, `codec_v2.c` (MS2131), plus `video_common.c`, `cfg_nvs.c`, `testgen.c` and `testgen_asm.asm` (V3), `codec_cjc8988.c` (MS2131S), `hdmi_tx.c` (TX) |
 
 ### Memory and Bank Budgets
 

@@ -21,13 +21,14 @@ use ms213xtool::proto::{
 };
 
 use crate::EmuError;
+use crate::cpu::C51;
 use crate::fixtures::{
     CFG_DESC_RECOVERY_SS, HdmiModeSpec, build_dirty_hdmi20_edid_256, expected_qtab_raster_row,
     expected_qtab_row, gd, get_le32, hdmi_mode, hid_get, hid_set, make_flash_with_serial,
     make_vs_probe, make_vs_probe_q, parse_tlv, r16, r16_be, set_if_req, utf16_desc, uvc_get,
     uvc_set,
 };
-use crate::periph::{ChipModelConfig, CodecI2cConfig, HostStep, StepOutcome, WaitCond};
+use crate::periph::{ChipModel, ChipModelConfig, CodecI2cConfig, HostStep, StepOutcome, WaitCond};
 use crate::runner::{
     ProfileOptions, ProfileResult, run_flash_profile, run_profile, run_profile_with_hook,
 };
@@ -824,7 +825,7 @@ fn check_hid_0xa0_and_recovery(
     let fw_patch = code[mscf_off + 10];
     let has_uac_out = syms.contains_key("_alt_aud_out");
     let has_mixer = v3 && (cap_flags & 0x04) != 0;
-    let exp_cap2: u8 = if v3 { 0x39 } else { 0x20 }
+    let exp_cap2: u8 = if v3 { 0x39 } else { 0x21 }
         | if has_mixer { 0x02 } else { 0 }
         | if has_uac_out { 0x04 } else { 0 };
     let compiled_body: [u8; 24] = code[mscf_off + 22..mscf_off + 46]
@@ -4066,56 +4067,6 @@ fn check_v2_wave3b_ultrawide_and_pr(
     Ok(())
 }
 
-fn check_v2_aspect_default_2(
-    bin_bytes: &[u8],
-    syms: &BTreeMap<String, u32>,
-    target: &str,
-) -> Result<(), EmuError> {
-    let code_len = usize::from(r16_be(bin_bytes, 2));
-    let mut patched = bin_bytes[HEADER_LEN..HEADER_LEN + code_len].to_vec();
-    let mscf_off = find_mscf(&patched, false)?;
-    patched[mscf_off + 22 + 19] = 2; // MS_ASPECT_MODE_DEFAULT = 2 (native)
-    let crc = crc16_ccitt_false(&patched[mscf_off..mscf_off + 46]);
-    patched[mscf_off + 46..mscf_off + 48].copy_from_slice(&crc.to_le_bytes());
-
-    let flash_bytes = make_flash_with_serial(false);
-    let hid_if = normal_hid_if(syms);
-    let mut script = vec![
-        HostStep::control_in("dev", gd(1, 0, 18, 0)),
-        HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        HostStep::wait(40_000),
-        HostStep::control_in("pu_asp_def", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
-        HostStep::control_in("pu_asp_cur", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
-        HostStep::control_in("xu_asp_def", uvc_get(0x87, 7, UVC_XU_ENTITY, 0, 1, 0)),
-    ];
-    script.extend(hid_cfg_steps(
-        "live_19",
-        [0xA0, 0x01, 19, 0, 0, 0, 0, 0],
-        false,
-        hid_if,
-    ));
-    script.extend(hid_cfg_steps(
-        "def_19",
-        [0xA0, 0x02, 19, 0, 0, 0, 0, 0],
-        false,
-        hid_if,
-    ));
-
-    let res = run_emu(&patched, &flash_bytes, script, false, 4, 0xFF, 10_000_000)?;
-    if res.first_bytes("pu_asp_def")? != [2, 0]
-        || res.first_bytes("pu_asp_cur")? != [2, 0]
-        || res.first_bytes("xu_asp_def")? != [2]
-        || hid_cfg_reply(&res, "live_19", false)?[3] != 2
-        || hid_cfg_reply(&res, "def_19", false)?[3] != 2
-    {
-        return Err(EmuError::Assertion(format!(
-            "{target}: V2 MS_ASPECT_MODE_DEFAULT=2 mismatch"
-        )));
-    }
-    Ok(())
-}
-
 fn patch_code_nosig_raw(
     code: &[u8],
     v3: bool,
@@ -5300,6 +5251,48 @@ fn check_uvc_pu_backlight_aspect(
         return Err(EmuError::Assertion(format!(
             "{target}: patched V2 PU CS=0x01 GET_DEF/GET_CUR mismatch"
         )));
+    }
+
+    if !v3 {
+        let mut p2 = code.to_vec();
+        let off = find_mscf(&p2, false)?;
+        p2[off + 22 + 19] = 2; // MS_ASPECT_MODE_DEFAULT = 2 (native)
+        let crc = crc16_ccitt_false(&p2[off..off + 46]);
+        p2[off + 46..off + 48].copy_from_slice(&crc.to_le_bytes());
+        let flash2 = make_flash_with_serial(false);
+        let hid_if = normal_hid_if(syms);
+        let mut s2 = vec![
+            HostStep::control_in("dev", gd(1, 0, 18, 0)),
+            HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::control_in("set_cfg1", [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            HostStep::wait(40_000),
+            HostStep::control_in("pu_asp_def", uvc_get(0x87, 0x01, 2, 0, 2, 0)),
+            HostStep::control_in("pu_asp_cur", uvc_get(0x81, 0x01, 2, 0, 2, 0)),
+            HostStep::control_in("xu_asp_def", uvc_get(0x87, 7, UVC_XU_ENTITY, 0, 1, 0)),
+        ];
+        s2.extend(hid_cfg_steps(
+            "live_19",
+            [0xA0, 0x01, 19, 0, 0, 0, 0, 0],
+            false,
+            hid_if,
+        ));
+        s2.extend(hid_cfg_steps(
+            "def_19",
+            [0xA0, 0x02, 19, 0, 0, 0, 0, 0],
+            false,
+            hid_if,
+        ));
+        let res2 = run_emu(&p2, &flash2, s2, false, 4, 0xFF, 10_000_000)?;
+        if res2.first_bytes("pu_asp_def")? != [2, 0]
+            || res2.first_bytes("pu_asp_cur")? != [2, 0]
+            || res2.first_bytes("xu_asp_def")? != [2]
+            || hid_cfg_reply(&res2, "live_19", false)?[3] != 2
+            || hid_cfg_reply(&res2, "def_19", false)?[3] != 2
+        {
+            return Err(EmuError::Assertion(format!(
+                "{target}: V2 MS_ASPECT_MODE_DEFAULT=2 mismatch"
+            )));
+        }
     }
     Ok(())
 }
@@ -8047,7 +8040,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             numbered,
             hid_if,
         ));
-        s1.push(HostStep::wait(80_000));
+        s1.push(HostStep::wait(350_000));
     } else {
         s1.extend(hid_cfg_steps(
             "tx_lo_refuse",
@@ -8091,7 +8084,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             numbered,
             hid_if,
         ));
-        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::wait(350_000));
         s1.push(HostStep::snapshot("snap_cap_unmuted"));
         s1.extend(hid_cfg_steps(
             "tx_aflg_cap_mute",
@@ -8099,7 +8092,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             numbered,
             hid_if,
         ));
-        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::wait(350_000));
         s1.push(HostStep::snapshot("snap_cap_aflg_mute"));
         s1.extend(hid_cfg_steps(
             "tx_aflg_cap_unmute",
@@ -8107,7 +8100,7 @@ fn check_wave2_tx_ctrl_and_xu_9_16(ctx: &NvsCtx<'_>) -> Result<(), EmuError> {
             numbered,
             hid_if,
         ));
-        s1.push(HostStep::wait(40_000));
+        s1.push(HostStep::wait(350_000));
         s1.push(HostStep::snapshot("snap_cap_aflg_unmute"));
         s1.extend(hid_cfg_steps(
             "tx_cap_unblank",
@@ -8949,6 +8942,25 @@ fn push_vsif_poke(
     ));
 }
 
+const DV_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
+const H14_OUI: [u8; 3] = [0x03, 0x0C, 0x00];
+const DV_STD_PL: [u8; 24] = [
+    2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const LLDV_PL: [u8; 24] = [
+    3, 0xAA, 0x55, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const H14_4K_PL: [u8; 2] = [0x20, 0x01];
+const BAD_H14_PL: [u8; 2] = [0xAA, 0xBB];
+type BadVsiRow = (&'static str, [u8; 3], &'static [u8], Option<u8>, u8, bool);
+const BAD_VSI_ROWS: &[BadVsiRow] = &[
+    ("dv_bad_cks", DV_OUI, &DV_STD_PL, None, 1, false),
+    ("dv_bad_vlen_lo", DV_OUI, &LLDV_PL, Some(2), 0, false),
+    ("dv_bad_vlen_hi", DV_OUI, &LLDV_PL, Some(28), 0, false),
+    ("dv_bad_act_cks", H14_OUI, &BAD_H14_PL, None, 1, true),
+    ("dv_bad_act_vlen", DV_OUI, &DV_STD_PL, Some(28), 0, true),
+];
+
 fn check_dv_lldv_and_vsif(
     code: &[u8],
     syms: &BTreeMap<String, u32>,
@@ -8956,22 +8968,14 @@ fn check_dv_lldv_and_vsif(
     v3: bool,
     cap_flags: u8,
 ) -> Result<(), EmuError> {
-    let has_tx = (cap_flags & 0x01) != 0;
-    let numbered = v3;
+    let bad_rows = BAD_VSI_ROWS;
+    let has_tx = (cap_flags & 1) != 0;
     let hid_if = normal_hid_if(syms);
     let sig_addr = sym_u16(syms, "_signal_present")?;
     let rx_st_addr = sym_u16(syms, "_rx_state")?;
     let mute_reg: usize = if v3 { 0xFCB9 } else { 0xF6E9 };
-    let vsi_valid_addr = if has_tx {
-        Some(sym_u16(syms, "_rx_vsi_valid")?)
-    } else {
-        None
-    };
-    let tx_act_addr = if has_tx {
-        Some(sym_u16(syms, "_tx_active")?)
-    } else {
-        None
-    };
+    let vsi_valid_addr = has_tx.then(|| sym_u16(syms, "_rx_vsi_valid")).transpose()?;
+    let tx_act_addr = has_tx.then(|| sym_u16(syms, "_tx_active")).transpose()?;
     let tx_dirty_addr = sym_u16(syms, "_tx_ctrl_dirty")?;
     let flash0 = make_flash_with_serial(v3);
 
@@ -8979,20 +8983,21 @@ fn check_dv_lldv_and_vsif(
         c.x[sig_addr] == 1
             && c.x[rx_st_addr] == 4
             && (c.x[mute_reg] & 1) == 0
-            && tx_act_addr.is_none_or(|ta| c.x[ta] == 1)
+            && tx_act_addr.is_none_or(|a| c.x[a] == 1)
     });
     let is_unplugged = WaitCond::new(move |c, _| c.x[sig_addr] == 0 && c.x[rx_st_addr] == 0);
-    let vsi_irq_cleared = WaitCond::new(|c, _| (get_le32(&c.x[..], 0xEF80) & 0x0800_8000) == 0);
-
-    let mut dv_std_pl = [0u8; 24];
-    dv_std_pl[0] = 0x02;
-    let mut lldv_pl = [0u8; 24];
-    lldv_pl[0] = 0x03;
-    lldv_pl[1] = 0xAA;
-    lldv_pl[2] = 0x55;
-    let hdmi14_4k_pl = [0x20u8, 0x01];
-    let bad_hdmi14_pl = [0xAAu8, 0xBB];
-
+    let irq_clr = WaitCond::new(|c, _| (get_le32(&c.x[..], 0xEF80) & 0x0800_8000) == 0);
+    let dv_cond = |want: u8| {
+        WaitCond::new(move |c, _| {
+            (c.x[0x1F57] & 0xF0) == want && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
+        })
+    };
+    let vsi_exp = move |c: &C51, _: &ChipModel| {
+        (c.x[0x1F57] & 0x30) == 0
+            && (c.x[0x1F43] & 0x0C) == 0
+            && vsi_valid_addr.is_none_or(|a| c.x[a] == 0)
+            && (!has_tx || (c.x[0xFB0F] & 1) == 0)
+    };
     let mut s = vec![
         HostStep::control_in("dev", gd(1, 0, 18, 0)),
         HostStep::control_in("set_addr", [0x00, 0x05, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00]),
@@ -9006,7 +9011,7 @@ fn check_dv_lldv_and_vsif(
         s.extend(hid_cfg_steps(
             "dv_vsif_pt",
             [0xA0, 0x0C, 1, 5, 1, 0, 0, 0],
-            numbered,
+            v3,
             hid_if,
         ));
         s.push(HostStep::hdmi_wait_cond(
@@ -9015,423 +9020,162 @@ fn check_dv_lldv_and_vsif(
             500_000,
         ));
     }
-    s.push(HostStep::hdmi_mode("1080p60_rgb", false));
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_lock_sdr",
-        is_locked.clone(),
-        3_000_000,
-    ));
-    s.push(HostStep::wait(60_000));
-    s.push(HostStep::snapshot("dv_sdr"));
-
-    // Case 4a: bad checksum / out-of-range vlen from clean SDR state
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &dv_std_pl,
-        None,
-        0x01,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_bad_cks",
-        vsi_irq_cleared.clone(),
-        300_000,
-    ));
-    s.push(HostStep::snapshot("dv_bad_cks"));
-
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &lldv_pl,
-        Some(2),
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_vlen_lo",
-        vsi_irq_cleared.clone(),
-        300_000,
-    ));
-    s.push(HostStep::snapshot("dv_bad_vlen_lo"));
-
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &lldv_pl,
-        Some(28),
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_vlen_hi",
-        vsi_irq_cleared.clone(),
-        300_000,
-    ));
-    s.push(HostStep::snapshot("dv_bad_vlen_hi"));
-
-    // Case 2: Standard DV
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &dv_std_pl,
-        None,
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_std",
-        WaitCond::new(|c, _| {
-            (c.x[0x1F57] & 0xF0) == 0x90 && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
-        }),
-        400_000,
-    ));
-    s.push(HostStep::snapshot("dv_std"));
-
-    // Case 3: LLDV + TX_VSIF_PASSTHROUGH
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &lldv_pl,
-        None,
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_lldv",
-        WaitCond::new(|c, _| {
-            (c.x[0x1F57] & 0xF0) == 0xB0 && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
-        }),
-        400_000,
-    ));
-    s.push(HostStep::snapshot("dv_lldv"));
-
-    // Case 4b: bad checksum / bad vlen while LLDV is active must not overwrite valid VSIF
-    push_vsif_poke(
-        &mut s,
-        [0x03, 0x0C, 0x00],
-        &bad_hdmi14_pl,
-        None,
-        0x01,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_bad_active1",
-        vsi_irq_cleared.clone(),
-        300_000,
-    ));
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &dv_std_pl,
-        Some(28),
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_bad_active2",
-        vsi_irq_cleared.clone(),
-        300_000,
-    ));
-    s.push(HostStep::snapshot("dv_bad_while_active"));
-
-    // Case 5a: ~500 ms expiry for LLDV while 0xE3E0..0xE37C remain latched
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &lldv_pl,
-        None,
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_rearm_exp",
-        WaitCond::new(|c, _| {
-            (c.x[0x1F57] & 0xF0) == 0xB0 && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
-        }),
-        400_000,
-    ));
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_expire",
-        WaitCond::new(move |c, _| {
-            (c.x[0x1F57] & 0x30) == 0
-                && vsi_valid_addr.is_none_or(|a| c.x[a] == 0)
-                && (!has_tx || (c.x[0xFB0F] & 0x01) == 0)
-        }),
-        2_000_000,
-    ));
-    s.push(HostStep::snapshot("dv_expired"));
-
-    // Case 5b: ~500 ms expiry for HDMI 1.4b 4K VSIF (clears rx_info.video_format)
-    push_vsif_poke(
-        &mut s,
-        [0x03, 0x0C, 0x00],
-        &hdmi14_4k_pl,
-        None,
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "vsi_4k_wait_active",
-        WaitCond::new(move |c, _| {
-            (c.x[0x1F43] & 0x0C) == 0x04
-                && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
-                && vsi_valid_addr.is_none_or(|a| c.x[a] == 1)
-                && (!has_tx || (c.x[0xFB0F] & 0x01) == 1)
-        }),
-        400_000,
-    ));
-    s.push(HostStep::snapshot("vsi_4k_active"));
-    s.push(HostStep::hdmi_wait_cond(
-        "vsi_4k_wait_expire",
-        WaitCond::new(move |c, _| {
-            (c.x[0x1F43] & 0x0C) == 0
-                && vsi_valid_addr.is_none_or(|a| c.x[a] == 0)
-                && (!has_tx || (c.x[0xFB0F] & 0x01) == 0)
-        }),
-        2_000_000,
-    ));
-    s.push(HostStep::snapshot("vsi_4k_expired"));
-
-    // Case 6: AVI change acceleration (0xEF80[24] without fresh VSIF -> ~150 ms)
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &lldv_pl,
-        None,
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_pre_avi",
-        WaitCond::new(|c, _| {
-            (c.x[0x1F57] & 0xF0) == 0xB0 && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
-        }),
-        400_000,
-    ));
-    s.push(HostStep::snapshot("dv_pre_avi_accel"));
-    s.push(HostStep::poke_xram_slice(
-        0xEF80,
-        0x0100_0000u32.to_le_bytes().to_vec(),
-    ));
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_avi_accel",
-        WaitCond::new(move |c, _| {
-            (c.x[0x1F57] & 0x30) == 0
-                && vsi_valid_addr.is_none_or(|a| c.x[a] == 0)
-                && (!has_tx || (c.x[0xFB0F] & 0x01) == 0)
-        }),
-        450_000,
-    ));
-    s.push(HostStep::snapshot("dv_post_avi_accel"));
-
-    // Case 7a: Unplug cleanup with active LLDV
-    push_vsif_poke(
-        &mut s,
-        [0x46, 0xD0, 0x00],
-        &lldv_pl,
-        None,
-        0x00,
-        0x0000_8000,
-    );
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_pre_unplug",
-        WaitCond::new(|c, _| {
-            (c.x[0x1F57] & 0xF0) == 0xB0 && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
-        }),
-        400_000,
-    ));
-    s.push(HostStep::hdmi_unplug());
-    s.push(HostStep::hdmi_wait_cond(
-        "dv_wait_unplug",
-        is_unplugged.clone(),
-        2_000_000,
-    ));
-    s.push(HostStep::snapshot("dv_unplug"));
-
-    // Case 7b: Unplug cleanup with active HDMI 1.4b 4K VSIF
-    s.push(HostStep::hdmi_mode("4k30_y444_vsif", false));
-    s.push(HostStep::hdmi_wait_cond(
-        "vsi_4k_lock",
-        WaitCond::new(move |c, _| {
-            c.x[sig_addr] == 1
-                && c.x[rx_st_addr] == 4
-                && (c.x[mute_reg] & 1) == 0
-                && (c.x[0x1F43] & 0x0C) == 0x04
-                && tx_act_addr.is_none_or(|ta| c.x[ta] == 1)
-        }),
-        3_000_000,
-    ));
-    s.push(HostStep::snapshot("vsi_4k_pre_unplug"));
-    s.push(HostStep::hdmi_unplug());
-    s.push(HostStep::hdmi_wait_cond(
-        "vsi_4k_wait_unplug",
-        is_unplugged,
-        2_000_000,
-    ));
-    s.push(HostStep::snapshot("vsi_4k_post_unplug"));
+    s.extend([
+        HostStep::hdmi_mode("1080p60_rgb", false),
+        HostStep::hdmi_wait_cond("dv_lock_sdr", is_locked, 3_000_000),
+        HostStep::wait(60_000),
+        HostStep::snapshot("dv_sdr"),
+    ]);
+    let poke_ok = |s: &mut Vec<HostStep>, tag: &str, oui: [u8; 3], pl: &[u8], cond: WaitCond| {
+        push_vsif_poke(s, oui, pl, None, 0, 0x8000);
+        s.extend([
+            HostStep::hdmi_wait_cond(tag, cond, 400_000),
+            HostStep::snapshot(tag),
+        ]);
+    };
+    for &(tag, oui, pl, vl, xor, after) in bad_rows {
+        if !after {
+            push_vsif_poke(&mut s, oui, pl, vl, xor, 0x8000);
+            s.extend([
+                HostStep::hdmi_wait_cond(tag, irq_clr.clone(), 300_000),
+                HostStep::snapshot(tag),
+            ]);
+        }
+    }
+    poke_ok(&mut s, "dv_std", DV_OUI, &DV_STD_PL, dv_cond(0x90));
+    poke_ok(&mut s, "dv_lldv", DV_OUI, &LLDV_PL, dv_cond(0xB0));
+    for &(tag, oui, pl, vl, xor, after) in bad_rows {
+        if after {
+            push_vsif_poke(&mut s, oui, pl, vl, xor, 0x8000);
+            s.extend([
+                HostStep::hdmi_wait_cond(tag, irq_clr.clone(), 300_000),
+                HostStep::snapshot(tag),
+            ]);
+        }
+    }
+    // 500 ms expiry for LLDV, then LLDV -> HDMI 1.4b 4K VSIF immediate DV-clear + 500 ms expiry.
+    poke_ok(&mut s, "dv_rearm_exp", DV_OUI, &LLDV_PL, dv_cond(0xB0));
+    s.extend([
+        HostStep::hdmi_wait_cond("dv_wait_exp", WaitCond::new(vsi_exp), 2_000_000),
+        HostStep::snapshot("dv_expired"),
+    ]);
+    poke_ok(&mut s, "dv_rearm_4k", DV_OUI, &LLDV_PL, dv_cond(0xB0));
+    let h14_act = WaitCond::new(move |c, _| {
+        (c.x[0x1F57] & 0xF0) == 0x80
+            && (c.x[0x1F43] & 0x0C) == 0x04
+            && (get_le32(&c.x[..], 0xEF80) & (1 << 15)) == 0
+            && vsi_valid_addr.is_none_or(|a| c.x[a] == 1)
+            && (!has_tx || (c.x[0xFB0F] & 1) == 1)
+    });
+    poke_ok(&mut s, "vsi_4k_active", H14_OUI, &H14_4K_PL, h14_act);
+    s.extend([
+        HostStep::hdmi_wait_cond("vsi_4k_wait_exp", WaitCond::new(vsi_exp), 2_000_000),
+        HostStep::snapshot("vsi_4k_expired"),
+    ]);
+    // AVI change acceleration (~150 ms) + unplug cleanups (LLDV + 4k30_y444_vsif).
+    poke_ok(&mut s, "dv_pre_avi_accel", DV_OUI, &LLDV_PL, dv_cond(0xB0));
+    s.extend([
+        HostStep::poke_xram_slice(0xEF80, 0x0100_0000u32.to_le_bytes().to_vec()),
+        HostStep::hdmi_wait_cond("dv_wait_avi", WaitCond::new(vsi_exp), 450_000),
+        HostStep::snapshot("dv_post_avi_accel"),
+    ]);
+    poke_ok(&mut s, "dv_pre_unplug", DV_OUI, &LLDV_PL, dv_cond(0xB0));
+    let h14_lock = WaitCond::new(move |c, _| {
+        c.x[sig_addr] == 1
+            && c.x[rx_st_addr] == 4
+            && (c.x[mute_reg] & 1) == 0
+            && (c.x[0x1F43] & 0x0C) == 0x04
+            && tx_act_addr.is_none_or(|a| c.x[a] == 1)
+    });
+    s.extend([
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("dv_wait_unplug", is_unplugged.clone(), 2_000_000),
+        HostStep::snapshot("dv_unplug"),
+        HostStep::hdmi_mode("4k30_y444_vsif", false),
+        HostStep::hdmi_wait_cond("vsi_4k_lock", h14_lock, 3_000_000),
+        HostStep::snapshot("vsi_4k_pre_unplug"),
+        HostStep::hdmi_unplug(),
+        HostStep::hdmi_wait_cond("vsi_4k_wait_unplug", is_unplugged, 2_000_000),
+        HostStep::snapshot("vsi_4k_post_unplug"),
+    ]);
 
     let res = run_emu(code, &flash0, s, v3, 4, 0xFF, 25_000_000)?;
-
-    let check_clean_state = |tag: &str| -> Result<(), EmuError> {
+    for (tag, dv, vfmt, hvic, tx) in [
+        ("dv_sdr", 0x80u8, 0u8, 0u8, 0u8),
+        ("dv_bad_cks", 0x80, 0, 0, 0),
+        ("dv_bad_vlen_lo", 0x80, 0, 0, 0),
+        ("dv_bad_vlen_hi", 0x80, 0, 0, 0),
+        ("dv_std", 0x90, 0, 0, 1),
+        ("dv_lldv", 0xB0, 0, 0, 1),
+        ("dv_bad_act_cks", 0xB0, 0, 0, 1),
+        ("dv_bad_act_vlen", 0xB0, 0, 0, 1),
+        ("dv_expired", 0x80, 0, 0, 0),
+        ("vsi_4k_active", 0x80, 1, 1, 1),
+        ("vsi_4k_expired", 0x80, 0, 0, 0),
+        ("dv_post_avi_accel", 0x80, 0, 0, 0),
+        ("dv_unplug", 0x80, 0, 0, 0),
+        ("vsi_4k_pre_unplug", 0x80, 1, 1, 1),
+        ("vsi_4k_post_unplug", 0x80, 0, 0, 0),
+    ] {
         let x = &res.snapshot(tag)?.x[..];
         let t2 = decode_t2_from_xram(x, tag)?;
-        if (x[0x1F57] & 0xF0) != 0x80 || t2.vsi_video_format != 0 || t2.vsi_hdmi_vic != 0 {
+        if (x[0x1F57] & 0xF0) != dv
+            || t2.vsi_video_format != vfmt
+            || t2.vsi_hdmi_vic != hvic
+            || vsi_valid_addr.is_some_and(|a| x[a] != tx || (x[0xFB0F] & 1) != tx)
+        {
             return Err(EmuError::Assertion(format!(
-                "{target}/{tag}: expected clean DV/VSIF state (0x1F57=0x{:02X}, vfmt={}, hvic={})",
+                "{target}/{tag}: 0x1F57=0x{:02X} vfmt={} hvic={}",
                 x[0x1F57], t2.vsi_video_format, t2.vsi_hdmi_vic
             )));
         }
-        if let Some(va) = vsi_valid_addr {
-            if x[va] != 0 || (x[0xFB0F] & 0x01) != 0 {
-                return Err(EmuError::Assertion(format!(
-                    "{target}/{tag}: expected rx_vsi_valid=0 and 0xFB0F[0]=0, got valid={} FB0F=0x{:02X}",
-                    x[va], x[0xFB0F]
-                )));
-            }
-        }
-        Ok(())
-    };
-
-    check_clean_state("dv_sdr")?;
-    for tag in ["dv_bad_cks", "dv_bad_vlen_lo", "dv_bad_vlen_hi"] {
-        check_clean_state(tag)?;
-        let x = &res.snapshot(tag)?.x[..];
-        if (get_le32(x, 0xEF80) & 0x0800_8000) != 0 {
+    }
+    for &(tag, ..) in &bad_rows[..3] {
+        if (get_le32(&res.snapshot(tag)?.x[..], 0xEF80) & 0x0800_8000) != 0 {
             return Err(EmuError::Assertion(format!(
-                "{target}/{tag}: VSI IRQ bit not cleared: 0x{:08X}",
-                get_le32(x, 0xEF80)
+                "{target}/{tag}: VSI IRQ not cleared"
             )));
         }
     }
-
-    let x_std = &res.snapshot("dv_std")?.x[..];
-    let t2_std = decode_t2_from_xram(x_std, "dv_std")?;
-    if (x_std[0x1F57] & 0xF0) != 0x90
-        || (get_le32(x_std, 0xEF80) & (1 << 15)) != 0
-        || t2_std.vsi_video_format != 0
-    {
-        return Err(EmuError::Assertion(format!(
-            "{target}/dv_std: 0x1F57=0x{:02X} ef80=0x{:08X} vfmt={}",
-            x_std[0x1F57],
-            get_le32(x_std, 0xEF80),
-            t2_std.vsi_video_format
-        )));
-    }
-    if let Some(va) = vsi_valid_addr {
-        if x_std[va] != 1 || (x_std[0xFB0F] & 0x01) != 1 {
-            return Err(EmuError::Assertion(format!(
-                "{target}/dv_std: TX passthrough mismatch valid={} FB0F=0x{:02X}",
-                x_std[va], x_std[0xFB0F]
-            )));
-        }
-    }
-
-    for tag in ["dv_lldv", "dv_bad_while_active"] {
-        let x = &res.snapshot(tag)?.x[..];
-        let t2 = decode_t2_from_xram(x, tag)?;
-        if (x[0x1F57] & 0xF0) != 0xB0
-            || (get_le32(x, 0xEF80) & (1 << 15)) != 0
-            || t2.vsi_video_format != 0
-        {
-            return Err(EmuError::Assertion(format!(
-                "{target}/{tag}: expected LLDV 0xB0, got 0x1F57=0x{:02X} ef80=0x{:08X} vfmt={}",
-                x[0x1F57],
-                get_le32(x, 0xEF80),
-                t2.vsi_video_format
-            )));
-        }
-        if let Some(va) = vsi_valid_addr {
-            if x[va] != 1 || (x[0xFB0F] & 0x01) != 1 {
-                return Err(EmuError::Assertion(format!(
-                    "{target}/{tag}: TX passthrough mismatch valid={} FB0F=0x{:02X}",
-                    x[va], x[0xFB0F]
-                )));
-            }
-        }
-    }
-
     if has_tx {
-        let saw_lldv_tx = res.model.tx_infoframes.iter().any(|(t, ver, ilen, pkt)| {
+        let ok_tx = res.model.tx_infoframes.iter().any(|(t, v, l, p)| {
             *t == 0x81
-                && *ver == 1
-                && *ilen == 27
-                && pkt.len() >= 28
-                && pkt[1..7] == [0x46, 0xD0, 0x00, 0x03, 0xAA, 0x55]
-                && pkt
-                    .iter()
-                    .fold(0x81u8.wrapping_add(*ver).wrapping_add(*ilen), |a, &b| {
+                && *v == 1
+                && *l == 27
+                && p.len() >= 28
+                && p[1..7] == [0x46, 0xD0, 0x00, 3, 0xAA, 0x55]
+                && p.iter()
+                    .fold(0x81u8.wrapping_add(*v).wrapping_add(*l), |a, &b| {
                         a.wrapping_add(b)
                     })
                     == 0
         });
-        if !saw_lldv_tx {
+        let bad_tx =
+            res.model.tx_infoframes.iter().any(|(t, _, _, p)| {
+                *t == 0x81 && p.len() >= 6 && p[1..6] == [3, 0x0C, 0, 0xAA, 0xBB]
+            });
+        if !ok_tx || bad_tx {
             return Err(EmuError::Assertion(format!(
-                "{target}: TX_VSIF_PASSTHROUGH did not forward raw LLDV VSIF: {:?}",
-                res.model.tx_infoframes
-            )));
-        }
-        let saw_bad_tx = res.model.tx_infoframes.iter().any(|(t, _, _, pkt)| {
-            *t == 0x81 && pkt.len() >= 6 && pkt[1..6] == [0x03, 0x0C, 0x00, 0xAA, 0xBB]
-        });
-        if saw_bad_tx {
-            return Err(EmuError::Assertion(format!(
-                "{target}: bad-checksum VSIF leaked to HDMI TX"
+                "{target}: TX_VSIF_PASSTHROUGH ok={ok_tx} bad={bad_tx}"
             )));
         }
     }
-
-    check_clean_state("dv_expired")?;
-    let x_dv_exp = &res.snapshot("dv_expired")?.x[..];
-    if x_dv_exp[0xE3E0..0xE3E3] != [0x46, 0xD0, 0x00]
-        || x_dv_exp[0xE3E4] != 27
-        || x_dv_exp[0xE368..0xE36B] != [0x03, 0xAA, 0x55]
+    let xe = &res.snapshot("dv_expired")?.x[..];
+    if xe[0xE3E0..0xE3E3] != DV_OUI
+        || xe[0xE3E4] != 27
+        || xe[0xE368..0xE36B] != [3, 0xAA, 0x55]
+        || res.snapshot("vsi_4k_expired")?.x[0xE3E0..0xE3E3] != H14_OUI
     {
         return Err(EmuError::Assertion(format!(
-            "{target}/dv_expired: expected HW VSI regs latched"
+            "{target}: expected HW VSI regs latched after expiry"
         )));
     }
-
-    let x_4k_act = &res.snapshot("vsi_4k_active")?.x[..];
-    let t2_4k_act = decode_t2_from_xram(x_4k_act, "vsi_4k_active")?;
-    if t2_4k_act.vsi_video_format != 1 || t2_4k_act.vsi_hdmi_vic != 1 {
+    let avi_ic = res.snapshot("dv_post_avi_accel")?.ic - res.snapshot("dv_pre_avi_accel")?.ic;
+    if avi_ic >= 450_000 {
         return Err(EmuError::Assertion(format!(
-            "{target}/vsi_4k_active: expected vfmt=1 hvic=1, got vfmt={} hvic={}",
-            t2_4k_act.vsi_video_format, t2_4k_act.vsi_hdmi_vic
+            "{target}: AVI accel took {avi_ic} insns"
         )));
     }
-    check_clean_state("vsi_4k_expired")?;
-    let x_4k_exp = &res.snapshot("vsi_4k_expired")?.x[..];
-    if x_4k_exp[0xE3E0..0xE3E3] != [0x03, 0x0C, 0x00] {
-        return Err(EmuError::Assertion(format!(
-            "{target}/vsi_4k_expired: expected HW VSI regs latched"
-        )));
-    }
-
-    check_clean_state("dv_post_avi_accel")?;
-    let avi_ic_delta = res.snapshot("dv_post_avi_accel")?.ic - res.snapshot("dv_pre_avi_accel")?.ic;
-    if avi_ic_delta >= 450_000 {
-        return Err(EmuError::Assertion(format!(
-            "{target}: AVI acceleration took too long ({avi_ic_delta} insns)"
-        )));
-    }
-
-    check_clean_state("dv_unplug")?;
-    let x_4k_pre = &res.snapshot("vsi_4k_pre_unplug")?.x[..];
-    let t2_4k_pre = decode_t2_from_xram(x_4k_pre, "vsi_4k_pre_unplug")?;
-    if t2_4k_pre.vsi_video_format != 1 || t2_4k_pre.vsi_hdmi_vic != 1 {
-        return Err(EmuError::Assertion(format!(
-            "{target}/vsi_4k_pre_unplug: expected vfmt=1 hvic=1"
-        )));
-    }
-    if let Some(va) = vsi_valid_addr {
-        if x_4k_pre[va] != 1 || (x_4k_pre[0xFB0F] & 0x01) != 1 {
-            return Err(EmuError::Assertion(format!(
-                "{target}/vsi_4k_pre_unplug: expected valid=1 and FB0F[0]=1"
-            )));
-        }
-    }
-    check_clean_state("vsi_4k_post_unplug")?;
     Ok(())
 }
 
@@ -9479,7 +9223,6 @@ pub fn run(args: &CfgArgs) -> Result<(), EmuError> {
     } else {
         check_v2_aspect_ratio(&code, &syms, &args.target)?;
         check_v2_wave3b_ultrawide_and_pr(&code, &syms, &args.target)?;
-        check_v2_aspect_default_2(&bin_bytes, &syms, &args.target)?;
     }
     let xu_ok = check_uvc_xu(
         &code,
