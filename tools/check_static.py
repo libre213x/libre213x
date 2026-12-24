@@ -219,8 +219,6 @@ SFR_FF_W_OPS = frozenset((0x75, 0xF5, 0xD0) + tuple(range(0x86, 0x90)))
 SFR_FF_RW_OPS = frozenset((0x05, 0x15, 0x42, 0x43, 0x52, 0x53, 0x62, 0x63, 0xC5, 0xD5))
 SFR_FF_R_OPS = frozenset((0x25, 0x35, 0x45, 0x55, 0x65, 0x95, 0xB5, 0xC0, 0xE5) + tuple(range(0xA6, 0xB0)))
 IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-V2_COLD_RST_MIN = 0xFB00
-V2_COLD_RST_ADDR = 0xFBE6
 CODE_AREAS = frozenset(("CSEG", "HOME", "COLD_RST", "BANK0", "BANK1"))
 
 
@@ -528,55 +526,6 @@ def check_bseg(syms: dict[str, int], areas: dict[str, tuple[int, int]]) -> tuple
     if l_bseg_bytes > MAX_BSEG_BYTES:
         raise FwtoolError(f"l_BSEG_BYTES {l_bseg_bytes} B exceeds {MAX_BSEG_BYTES} B limit")
     return l_bseg, l_bseg_bytes
-
-
-def check_v2_cold_rst(
-    syms: dict[str, int], areas: dict[str, tuple[int, int]]
-) -> tuple[int, int, int]:
-    if "COLD_RST" not in areas:
-        raise FwtoolError("V2 COLD_RST area missing from .map")
-    cold_start, cold_len = areas["COLD_RST"]
-    if cold_len == 0:
-        raise FwtoolError("V2 COLD_RST area is empty")
-    cold_end = cold_start + cold_len
-    if cold_start < V2_COLD_RST_MIN:
-        raise FwtoolError(
-            f"V2 COLD_RST at 0x{cold_start:04X} is below 0x{V2_COLD_RST_MIN:04X} "
-            "(overlaps V2 Mask ROM)"
-        )
-    if cold_start != V2_COLD_RST_ADDR:
-        raise FwtoolError(
-            f"V2 COLD_RST at 0x{cold_start:04X}, expected pinned 0x{V2_COLD_RST_ADDR:04X}"
-        )
-    if cold_end > V2_MAX_CODE_LEN:
-        raise FwtoolError(
-            f"V2 COLD_RST end 0x{cold_end:04X} exceeds 0x{V2_MAX_CODE_LEN:04X} limit"
-        )
-    handoff = syms.get("_crt_cold_reset_handoff")
-    if handoff is None:
-        raise FwtoolError("V2 _crt_cold_reset_handoff symbol missing from .map")
-    if handoff != cold_start:
-        raise FwtoolError(
-            f"V2 _crt_cold_reset_handoff at 0x{handoff:04X} != COLD_RST start 0x{cold_start:04X}"
-        )
-
-    body_end = 0
-    for area_name in (
-        "HOME", "GSINIT0", "GSINIT1", "GSINIT2", "GSINIT3", "GSINIT4", "GSINIT5",
-        "GSINIT", "GSFINAL", "CSEG", "CONST", "XINIT",
-    ):
-        if area_name in areas:
-            lo, ln = areas[area_name]
-            if ln > 0:
-                end = lo + ln
-                if end > cold_start:
-                    raise FwtoolError(
-                        f"V2 area {area_name} end 0x{end:04X} overlaps COLD_RST at 0x{cold_start:04X}"
-                    )
-                if end > body_end:
-                    body_end = end
-
-    return cold_start, cold_end, cold_start - body_end
 
 
 def check_mscf(code: bytes, bin_bytes: bytes, syms: dict[str, int], v3: bool) -> MscfSummary:
@@ -1258,7 +1207,7 @@ def run_v2(
     code_len = len(code)
     if code_len == 0 or code_len > V2_MAX_CODE_LEN or code_len == 0x8000:
         raise FwtoolError(f"invalid code_len {code_len} (0x{code_len:04X})")
-    cold_start, cold_end, cold_gap = check_v2_cold_rst(syms, areas)
+    free_rom = V2_MAX_CODE_LEN - code_len
 
     for vec, name in EXPECTED_VECTORS:
         if name not in syms:
@@ -1295,8 +1244,7 @@ def run_v2(
     )
 
     print(
-        f"PASS static checks: code={code_len}B (0x{code_len:04X}) "
-        f"COLD_RST=0x{cold_start:04X}..0x{cold_end:04X}(gap={cold_gap}B) "
+        f"PASS static checks: code={code_len}B (0x{code_len:04X}, free_rom={free_rom}B) "
         f"XSEG={l_xseg}B XISEG={l_xiseg}B "
         f"XRAM_end=0x{xram_end:04X} PSEG={l_pseg}B BSEG={l_bseg}b({l_bseg_bytes}B) "
         f"stack_start=0x{stack_start:02X} free_stack={free_stack}B "

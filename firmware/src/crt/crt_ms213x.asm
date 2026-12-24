@@ -24,7 +24,6 @@
 	.area CSEG    (CODE)
 	.area CONST   (CODE)
 	.area XINIT   (CODE)
-	.area COLD_RST (CODE)
 
 	.globl s_XINIT
 	.globl l_XINIT
@@ -85,28 +84,3 @@ __mcs51_genXRAMCLEAR::
 ; under --norestartseqatomics; override with bare reti to avoid mcs51.lib pull.
 sdcc_atomic_maybe_rollback::
 	reti
-
-	.area COLD_RST (CODE)
-
-; Pinned at 0xFBE6 (0xFBE6..0xFBFE < 0xFC00) above V2 Mask ROM so XDATA 0xFF11 = 0
-; never remaps Mask ROM over the running PC before XDATA 0xFFFF = 1 fetches.
-_crt_cold_reset_handoff::
-	mov	dptr,#0xFF13
-	clr	a
-	movx	@dptr,a			; REG_V2_CPU_CLK_SEL = 0 (24 MHz XTAL)
-	nop
-	nop
-	nop
-	nop
-	dec	dpl
-	movx	@dptr,a			; REG_V2_RST_CTL (0xFF12) = 0
-	dec	dpl
-	movx	@dptr,a			; REG_V2_BOOT_REMAP (0xFF11) = 0
-	nop
-	nop
-	mov	dptr,#0xFFFF
-	inc	a
-	movx	@dptr,a			; REG_V2_MCU_RESET (0xFFFF) = 1
-00005$:
-	nop
-	sjmp	00005$

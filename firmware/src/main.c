@@ -59,7 +59,6 @@ void usb_pulloff_wait(void) MS_NONBANKED
 
 #if MS_IS_S_SERIES
 extern void crt_bank0_select(void) MS_NONBANKED;
-#endif
 extern void crt_cold_reset_handoff(void) MS_NONBANKED;
 
 static const __code struct reg8_op cold_quiesce_seq[] = {
@@ -93,28 +92,20 @@ static void chip_cold_reset(void) MS_NONBANKED
 
     /* Ensure clean SPI bus idle (PIN_MUX[4]=1, CS# high) and flush stale RX FIFO
      * bytes (SPIM_CFG bit 6 toggle + 4x SPIM_DATA drain) before Mask ROM 0x03. */
-#if MS_IS_S_SERIES
     SFR_8E = 0x01U;
-#endif
     spi_init();
     P2_2 = 1;
     delay_units(5U);
 
-#if MS_IS_S_SERIES
     /* Zero-gap atomic Mask ROM handoff from high HOME (COLD_RST >= 0x6000)
      * so SFR_FA = 0 never remaps Mask ROM over the running PC before SFR_FE = 1. */
     crt_bank0_select();
     crt_cold_reset_handoff();
-#else
-    /* Hold DWC3 + USB PHY in hardware reset (matching POR 0xF00B[1:0]==0) across
-     * V2 0xFFFF=1 MCU reset and next boot's board_init_usb_pll() PLL1 re-lock. */
-    XBYTE[REG_USB_RST_CTL] &= (uint8_t)~0x03U;
-    crt_cold_reset_handoff();
-#endif
     for (;;) {
         NOP();
     }
 }
+#endif /* MS_IS_S_SERIES */
 
 #if !MS_BANKED
 static void usb_reenumerate(void) MS_NONBANKED
@@ -245,8 +236,10 @@ void main(void)
     EA = 1;
 
     for (;;) {
+#if MS_IS_S_SERIES
         if (cold_reset_pending != 0U)
             chip_cold_reset();
+#endif
         if (reenum_pending) {
             usb_reenumerate();
             idle_dropped = 0;

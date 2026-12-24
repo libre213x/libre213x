@@ -1102,7 +1102,7 @@ fn test4_cold_reset_gating_and_sequence(
     let (cap_flags, fw_patch) = find_mscf_cap_and_patch(code, v3)?;
     let has_uac_out = syms.contains_key("_alt_aud_out");
     let has_mixer = v3 && (cap_flags & 0x04) != 0;
-    let exp_cap2: u8 = if v3 { 0x39 } else { 0x21 }
+    let exp_cap2: u8 = if v3 { 0x39 } else { 0x20 }
         | if has_mixer { 0x02 } else { 0 }
         | if has_uac_out { 0x04 } else { 0 };
     let norm_hid_if: u8 = if has_uac_out { 5 } else { 4 };
@@ -1117,7 +1117,7 @@ fn test4_cold_reset_gating_and_sequence(
     padded_f4[0] = 0x01;
     padded_f4[1] = 0xF4;
 
-    let script = vec![
+    let mut script = vec![
         HostStep::control_in("dev_norm", gd(1, 0, 18, 0)),
         HostStep::control_in(
             "set_addr_norm",
@@ -1195,8 +1195,17 @@ fn test4_cold_reset_gating_and_sequence(
             0,
             &[1, 0xFC, 0x5A, 0xA5, 0x3C, 0, 0, 0, 0],
         ),
-        HostStep::wait_cold_reset(),
     ];
+    if v3 {
+        script.push(HostStep::wait_cold_reset());
+    } else {
+        script.extend([
+            HostStep::wait(120_000),
+            hid_set_step("s_f4_post_cold", 0x0301, 0, &[1, 0xF4, 0, 0, 0, 0, 0, 0, 0]),
+            HostStep::control_in("g_f4_post_cold", hid_get(0x0301, 0, 9)),
+            HostStep::snapshot("post_cold_reset"),
+        ]);
+    }
 
     let res = run_flash_profile(
         code,
@@ -1361,237 +1370,27 @@ fn test4_cold_reset_gating_and_sequence(
             )));
         }
 
-        let trig_ic = res.model.cold_reset_triggered.ok_or_else(|| {
-            EmuError::Assertion(format!(
-                "{target} V2 recovery 0xFC 5A A5 3C did not trigger atomic cold reset (remap_hazard={:?})",
-                res.model.v2_maskrom_remap_hazard
-            ))
-        })?;
-        if let Some(bad_pc) = res.model.v2_maskrom_remap_hazard {
+        if res.model.cold_reset_triggered.is_some() {
             return Err(EmuError::Assertion(format!(
-                "{target} V2 cleared 0xFF11 inside Mask ROM window at pc=0x{bad_pc:04X}"
+                "{target} V2 recovery 0xFC 5A A5 3C unexpectedly triggered cold reset"
             )));
         }
-        if res.model.disconnect_count != 2 || res.model.reconnect_count != 2 {
+        if unwrap_hid_reply(res.first_bytes("g_f4_post_cold")?, true, "g_f4_post_cold")? != exp_f4 {
             return Err(EmuError::Assertion(format!(
-                "{target} V2 expected 2 disconnects / 2 reconnects (no reconnect after cold reset), got {}/{}",
+                "{target} V2 recovery 0xF4 failed after ignored 0xFC 5A A5 3C"
+            )));
+        }
+        let ic_post_cold = res.snapshot("post_cold_reset")?.ic;
+        check_no_reset_window(ic_pre_cold, ic_post_cold, "V2 recovery 0xFC 5A A5 3C")?;
+        if res.model.disconnect_count != 1 || res.model.reconnect_count != 2 {
+            return Err(EmuError::Assertion(format!(
+                "{target} V2 expected 1 disconnect / 2 reconnects, got {}/{}",
                 res.model.disconnect_count, res.model.reconnect_count
             )));
         }
 
-        let handoff_sym = syms.get("_crt_cold_reset_handoff").copied().unwrap_or(0);
-        if handoff_sym != 0xFBE6 {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 _crt_cold_reset_handoff=0x{handoff_sym:04X}, expected pinned 0xFBE6"
-            )));
-        }
-
-        let tail: Vec<_> = res
-            .model
-            .cold_reset_events
-            .iter()
-            .copied()
-            .filter(|e| e.icount >= ic_pre_cold)
-            .collect();
-
-        let idx_disc = tail
-            .iter()
-            .position(|e| e.kind == ColdResetEventKind::Dwc3Disconnect)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing dwc3_disconnect() in cold-reset sequence"
-                ))
-            })?;
-        let idx_ffff = tail
-            .iter()
-            .position(|e| {
-                e.kind
-                    == ColdResetEventKind::XdataWrite {
-                        addr: 0xFFFF,
-                        val: 0x01,
-                    }
-            })
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing XDATA 0xFFFF=1 in cold-reset sequence"
-                ))
-            })?;
-        let idx_ea0 = tail[..idx_ffff]
-            .iter()
-            .rposition(|e| e.kind == ColdResetEventKind::EaDisabled)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!("{target} V2 missing EA=0 before XDATA 0xFFFF=1"))
-            })?;
-        if idx_ea0 >= idx_disc {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 EA=0 ({idx_ea0}) must precede dwc3_disconnect ({idx_disc}) and stay off"
-            )));
-        }
-        if tail[idx_ea0 + 1..=idx_ffff]
-            .iter()
-            .any(|e| e.kind == ColdResetEventKind::EaEnabled || e.ea)
-        {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 EA was re-enabled during atomic cold-reset teardown: {:?}",
-                &tail[idx_ea0..=idx_ffff]
-            )));
-        }
-
-        let idx_pinmux = tail[idx_disc + 1..idx_ffff]
-            .iter()
-            .position(|e| matches!(e.kind, ColdResetEventKind::PinMux(v) if (v & 0x10) != 0))
-            .map(|i| idx_disc + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing PIN_MUX[4]=1 (spi_init) after dwc3_disconnect"
-                ))
-            })?;
-        let idx_spim_cfg_lo = tail[idx_pinmux + 1..idx_ffff]
-            .iter()
-            .position(|e| {
-                matches!(e.kind, ColdResetEventKind::SfrWrite { addr: 0xC7, val } if (val & 0x40) == 0)
-            })
-            .map(|i| idx_pinmux + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing SPIM_CFG bit-6 clear in spi_init() before cold reset"
-                ))
-            })?;
-        let idx_spim_cfg_hi = tail[idx_spim_cfg_lo + 1..idx_ffff]
-            .iter()
-            .position(|e| {
-                matches!(e.kind, ColdResetEventKind::SfrWrite { addr: 0xC7, val } if (val & 0xD0) == 0xD0)
-            })
-            .map(|i| idx_spim_cfg_lo + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing SPIM_CFG=0xD0 re-arm in spi_init() before cold reset"
-                ))
-            })?;
-        let drain_count = tail[idx_spim_cfg_hi + 1..idx_ffff]
-            .iter()
-            .filter(|e| e.kind == ColdResetEventKind::SpimDataDrain)
-            .count();
-        if drain_count < 4 {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 expected >= 4 SPIM_DATA RX FIFO drain reads in spi_init(), got {drain_count}"
-            )));
-        }
-
-        let idx_f00b = tail[idx_spim_cfg_hi + 1..idx_ffff]
-            .iter()
-            .position(|e| {
-                matches!(e.kind, ColdResetEventKind::XdataWrite { addr: 0xF00B, val } if (val & 0x03) == 0)
-            })
-            .map(|i| idx_spim_cfg_hi + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing REG_USB_RST_CTL 0xF00B[1:0]=0 clear before Mask ROM handoff"
-                ))
-            })?;
-
-        let idx_ff13 = tail[idx_f00b + 1..idx_ffff]
-            .iter()
-            .position(|e| {
-                e.kind
-                    == ColdResetEventKind::XdataWrite {
-                        addr: 0xFF13,
-                        val: 0x00,
-                    }
-            })
-            .map(|i| idx_f00b + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!(
-                    "{target} V2 missing XDATA 0xFF13=0 after 0xF00B[1:0]=0"
-                ))
-            })?;
-        let idx_ff12 = tail[idx_ff13 + 1..idx_ffff]
-            .iter()
-            .position(|e| {
-                e.kind
-                    == ColdResetEventKind::XdataWrite {
-                        addr: 0xFF12,
-                        val: 0x00,
-                    }
-            })
-            .map(|i| idx_ff13 + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!("{target} V2 missing XDATA 0xFF12=0 after 0xFF13=0"))
-            })?;
-        let idx_ff11 = tail[idx_ff12 + 1..idx_ffff]
-            .iter()
-            .position(|e| {
-                e.kind
-                    == ColdResetEventKind::XdataWrite {
-                        addr: 0xFF11,
-                        val: 0x00,
-                    }
-            })
-            .map(|i| idx_ff12 + 1 + i)
-            .ok_or_else(|| {
-                EmuError::Assertion(format!("{target} V2 missing XDATA 0xFF11=0 after 0xFF12=0"))
-            })?;
-        if idx_ff11 >= idx_ffff {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 0xFF11=0 must precede 0xFFFF=1"
-            )));
-        }
-        if !res.model.f21e_writes.is_empty() {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 must not write 0xF21E before cold reset: {:02X?}",
-                res.model.f21e_writes
-            )));
-        }
-        for &idx in &[idx_ff13, idx_ff12, idx_ff11, idx_ffff] {
-            let ev = tail[idx];
-            if ev.pc < 0xFBE6 || ev.pc >= 0xFC00 {
-                return Err(EmuError::Assertion(format!(
-                    "{target} V2 cold-reset handoff {:?} executed outside pinned COLD_RST [0xFBE6, 0xFC00) (pc=0x{:04X})",
-                    ev.kind, ev.pc
-                )));
-            }
-        }
-
-        if res.cpu.sfr[0xA8] != 0x00 {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 IE=0x{:02X} != 0x00 at cold reset",
-                res.cpu.sfr[0xA8]
-            )));
-        }
-        if (res.cpu.sfr[0x88] & 0x50) != 0 {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 TCON=0x{:02X} still has TR0/TR1 active at cold reset",
-                res.cpu.sfr[0x88]
-            )));
-        }
-        if (res.cpu.x[0xF00B] & 0x03) != 0 || (res.cpu.x[0xF01F] & 0x90) != 0x10 {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 dirty USB/SPI state at cold reset: F00B=0x{:02X} F01F=0x{:02X}",
-                res.cpu.x[0xF00B], res.cpu.x[0xF01F]
-            )));
-        }
-        if res.cpu.x[0xF051] != 0x00
-            || res.cpu.x[0xF058] != 0x00
-            || res.cpu.x[0x7F02] != 0x00
-            || res.cpu.x[0x7F04] != 0x00
-        {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 dirty XDATA state at cold reset: F051=0x{:02X} F058=0x{:02X} 7F02=0x{:02X} 7F04=0x{:02X}",
-                res.cpu.x[0xF051], res.cpu.x[0xF058], res.cpu.x[0x7F02], res.cpu.x[0x7F04]
-            )));
-        }
-        if (res.cpu.x[0xF581] & 0x01) != 0
-            || (res.cpu.x[0xF58B] & 0x80) != 0
-            || (res.cpu.x[0xF050] & 0x01) == 0
-        {
-            return Err(EmuError::Assertion(format!(
-                "{target} V2 video/capture not quiesced at cold reset: F581=0x{:02X} F58B=0x{:02X} F050=0x{:02X}",
-                res.cpu.x[0xF581], res.cpu.x[0xF58B], res.cpu.x[0xF050]
-            )));
-        }
-
         println!(
-            "PASS Flash Test 4 ({target} V2 GET_INFO2=0x{exp_cap2:02X} + recovery-only atomic cold reset @0xFBE6): EA=0/IE=0->disc->quiesce->SPI_drain({drain_count}x)->F00B[1:0]=0->FF13=0->FF12=0->FF11=0->FFFF=1 (ic={trig_ic})"
+            "PASS Flash Test 4 ({target} V2 GET_INFO2=0x{exp_cap2:02X} cold_reset gated off, 0xFC 5A A5 3C ignored in recovery, boot F00B+SUSPHY+RUN_STOP OK)"
         );
         return Ok(());
     }

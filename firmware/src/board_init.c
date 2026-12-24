@@ -154,7 +154,9 @@ void board_init_gpio_strap(void)
     hid_only = 0;
     reenum_pending = 0;
     recovery_mode = 0;
+#if MS_IS_S_SERIES
     cold_reset_pending = 0U;
+#endif
 
     /* Match stock early pad defaults (unit 2 on, unit 4 off; F01D low nibble = 6). */
     XBYTE[REG_UNIT_OFF] = (XBYTE[REG_UNIT_OFF] & (uint8_t)~0x04U) | 0x10U;

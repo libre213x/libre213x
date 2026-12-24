@@ -826,7 +826,6 @@ shutil.copyfile(src, out_asm)
           '--iram-size', '256',
           '--xram-loc', '0x0000', '--xram-size', '0x1F00',
           '--code-loc', '0x0000', '--code-size', '0xFC00',
-          '-Wl-bCOLD_RST=0xFBE6',
           '--norestartseqatomics', '--Werror',
           '-o', '@OUTPUT0@',
           '--objs', '@INPUT@',

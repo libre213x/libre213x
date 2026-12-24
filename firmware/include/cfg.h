@@ -91,13 +91,13 @@ enum ms_cap2_flag {
 
 #if MS_DEMO_HOOKS
 #define MS_CAP2_FLAGS_VAL ( \
-    MS_CAP2_COLD_RESET | \
+    (MS_IS_S_SERIES         ? MS_CAP2_COLD_RESET  : 0U) | \
     (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
     (MS_UAC_OUT_CAPABLE     ? MS_CAP2_UAC_OUT     : 0U)   \
 )
 #else
 #define MS_CAP2_FLAGS_VAL ( \
-    MS_CAP2_COLD_RESET | \
+    (MS_IS_S_SERIES         ? MS_CAP2_COLD_RESET  : 0U) | \
     MS_CAP2_TX_CTRL | \
     (MS_IS_S_SERIES         ? (MS_CAP2_TESTGEN | MS_CAP2_LIVE_OSD) : 0U) | \
     (MS_AUDIO_MIXER_CAPABLE ? MS_CAP2_AUDIO_MIXER : 0U) | \
