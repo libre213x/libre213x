@@ -67,6 +67,8 @@
 #define RX_SCDC_ERR1            0xE828U
 #define RX_IRQ_PKT_STS          0xEF80U
 #define RX_IRQ_PKT_CLR          0xEF88U
+#define RX_IRQ_PKT_VSI_RCV      (1UL << 15)
+#define RX_IRQ_PKT_VSI_CHG      (1UL << 27)
 #define RX_IRQ_PKT_DRM_RCV      (1UL << 30)
 #define RX_IRQ_PKT_DRM_CHG      (1UL << 31)
 #define RX_IRQ_AFIFO_STS        0xEFB0U

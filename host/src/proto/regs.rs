@@ -348,9 +348,22 @@ pub struct TelemetryExt {
     pub cfg_sharpness: bool,
     pub cfg_edid_fallback: bool,
     pub cfg_deinterlace_bypass: bool,
+    pub dv_capable: bool,
+    pub dv_active: bool,
+    pub dv_low_latency: bool,
 }
 
 impl TelemetryExt {
+    pub const fn dv_mode_name(&self) -> Option<&'static str> {
+        if !self.dv_capable || !self.dv_active {
+            None
+        } else if self.dv_low_latency {
+            Some("lldv")
+        } else {
+            Some("standard")
+        }
+    }
+
     pub const fn vsi_info(&self) -> VsiInfo {
         match self.vsi_video_format {
             1 => VsiInfo {
@@ -408,6 +421,9 @@ pub const fn decode_telemetry_ext(buf: &[u8; XRAM_TELEMETRY_EXT_LEN]) -> Option<
     let aif_channels = if cc == 0 { None } else { Some(cc + 1) };
     let acr_n = (buf[0x18] as u32) | ((buf[0x19] as u32) << 8) | ((buf[0x1A] as u32) << 16);
     let acr_cts = (buf[0x1B] as u32) | ((buf[0x1C] as u32) << 8) | ((buf[0x1D] as u32) << 16);
+    let dv_capable = (cfg_bits & 0x80) != 0;
+    let dv_active = dv_capable && (cfg_bits & 0x10) != 0;
+    let dv_low_latency = dv_active && (cfg_bits & 0x20) != 0;
 
     Some(TelemetryExt {
         ver: buf[0x02],
@@ -436,6 +452,9 @@ pub const fn decode_telemetry_ext(buf: &[u8; XRAM_TELEMETRY_EXT_LEN]) -> Option<
         cfg_sharpness: (cfg_bits & 0x02) != 0,
         cfg_edid_fallback: (cfg_bits & 0x04) != 0,
         cfg_deinterlace_bypass: (cfg_bits & 0x08) != 0,
+        dv_capable,
+        dv_active,
+        dv_low_latency,
         clk_chg_cnt: u16::from_le_bytes([buf[0x1E], buf[0x1F]]),
     })
 }
@@ -685,5 +704,49 @@ mod tests {
         assert!(!ext.cfg_sharpness);
         assert!(ext.cfg_edid_fallback);
         assert!(ext.cfg_deinterlace_bypass);
+        assert!(!ext.dv_capable);
+        assert!(!ext.dv_active);
+        assert!(!ext.dv_low_latency);
+        assert_eq!(ext.dv_mode_name(), None);
+
+        // Older T2 v1 with bit 7 == 0 ignores stray bits 4/5
+        buf[0x17] = 0x30;
+        let legacy = decode_telemetry_ext(&buf).unwrap();
+        assert!(!legacy.dv_capable);
+        assert!(!legacy.dv_active);
+        assert!(!legacy.dv_low_latency);
+        assert_eq!(legacy.dv_mode_name(), None);
+
+        // DV capable, inactive
+        buf[0x17] = 0x80;
+        let cap = decode_telemetry_ext(&buf).unwrap();
+        assert!(cap.dv_capable);
+        assert!(!cap.dv_active);
+        assert!(!cap.dv_low_latency);
+        assert_eq!(cap.dv_mode_name(), None);
+
+        // Standard Dolby Vision (0x90)
+        buf[0x17] = 0x90;
+        let std_dv = decode_telemetry_ext(&buf).unwrap();
+        assert!(std_dv.dv_capable);
+        assert!(std_dv.dv_active);
+        assert!(!std_dv.dv_low_latency);
+        assert_eq!(std_dv.dv_mode_name(), Some("standard"));
+
+        // Low-Latency Dolby Vision (0xB0)
+        buf[0x17] = 0xB0;
+        let lldv = decode_telemetry_ext(&buf).unwrap();
+        assert!(lldv.dv_capable);
+        assert!(lldv.dv_active);
+        assert!(lldv.dv_low_latency);
+        assert_eq!(lldv.dv_mode_name(), Some("lldv"));
+
+        // LLDV bit without DV active bit -> dv_low_latency stays false
+        buf[0x17] = 0xA0;
+        let stray_ll = decode_telemetry_ext(&buf).unwrap();
+        assert!(stray_ll.dv_capable);
+        assert!(!stray_ll.dv_active);
+        assert!(!stray_ll.dv_low_latency);
+        assert_eq!(stray_ll.dv_mode_name(), None);
     }
 }

@@ -340,7 +340,7 @@ Indirect PHY Gen3 registers accessed via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c
 | `0xE344` | `PDEC_ASP_ERR` | 32b R | Audio sample packet error counter |
 | `0xE360` | `RX_PKT_STS` | `[28]` R | `DVIDET` (`1` = DVI, `0` = HDMI) |
 | `0xE364` | `RX_PKT_AUD_STS` | `[7]` R | Live HDMI audio present (gate stale ACR with this bit) |
-| `0xE368` | `RX_PKT_VSI0` | 32b R | HDMI VSI InfoFrame: `[7:5]` format, `[15:8]` HDMI VIC, `[23:20]` 3D |
+| `0xE368..0xE37C` | `RX_PKT_VSI0..5` | 6 x 32b R | VSI InfoFrame `PB4..PB27` (24 B payload: HDMI 1.4b `[7:5]` format, `[15:8]` HDMI VIC, `[23:20]` 3D; or Dolby Vision `PB4..PB27`) |
 | `0xE380` | `RX_PKT_GCP` | 32b R | `[1]` AVMUTE, `[7:4]` deep-color code |
 | `0xE390` | `RX_PKT_ACR_CTS` | `[19:0]` R | 20-bit ACR CTS (latched, stays stale after audio stops) |
 | `0xE394` | `RX_PKT_ACR_N` | `[19:0]` R | 20-bit ACR N (latched, stays stale after audio stops) |
@@ -348,6 +348,8 @@ Indirect PHY Gen3 registers accessed via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c
 | `0xE3A4` | `RX_PKT_AVI_DATA` | 32b R | AVI InfoFrame `PB1..PB4`: `[30:24]` VIC, `[19:18]` RGB quantization `Q` |
 | `0xE3C4` | `PDEC_AIF_HB` | 32b R | Audio InfoFrame header bytes |
 | `0xE3C8` | `RX_PKT_AIF0` | 32b R | Audio InfoFrame `PB0`: `[2:0]` `CC`, `[9:8]` `SS`, `[12:10]` `SF`, `[31:24]` `CA` |
+| `0xE3E0` | `RX_PKT_VSI_ST0` | 32b R | VSI InfoFrame header/OUI: `[23:0]` IEEE OUI LE (`0x00D046` Dolby, `0x000C03` HDMI 1.4b), `[31:24]` `PB0` checksum |
+| `0xE3E4` | `RX_PKT_VSI_ST1` | `[4:0]` R | VSI InfoFrame `HB2` payload length `vlen` (`3..27` valid) |
 | `0xE400` | `RX_VID_OUT_CFG` | 32b R/W | `[31]` video FIFO reset, `[1]` mode control |
 | `0xE408..0xE414` | `CEAVID_H/VCONFIG_LO/HI` | 4 x 32b R/W | CEA video output H/V timing configuration |
 | `0xE4C0` | `RX_PKT_DRM_HDR` | 32b R | HDR10 Dynamic Range and Mastering InfoFrame (`0x87`) header |
@@ -371,11 +373,12 @@ Indirect PHY Gen3 registers accessed via `RX_PHY_I2C_ADDR` (`0xE2C8`, [hdmi_rx.c
 
 `RX_IRQ_PKT_STS` / `RX_IRQ_PKT_CLR` (`0xEF80` / `0xEF88`) bit map:
 
+- `[15]`: `RX_IRQ_PKT_VSI_RCV` (VSI InfoFrame received)
 - `[18]`: `AVI` received
 - `[22]`: `ACR CTS` changed
 - `[23]`: `ACR N` changed
 - `[24]`: `AVI CKS` checksum error
-- `[27]`: `VSI CKS` checksum error
+- `[27]`: `RX_IRQ_PKT_VSI_CHG` (`VSI CKS` / payload change)
 - `[30]`: `RX_IRQ_PKT_DRM_RCV` (DRM InfoFrame received)
 - `[31]`: `RX_IRQ_PKT_DRM_CHG` (DRM InfoFrame changed, verified in [reg_hdmi_rx.h](../firmware/include/reg_hdmi_rx.h))
 
@@ -1054,7 +1057,7 @@ Updated alongside `0x1F20..0x1F3F` every 10 ms by `hdmi_rx_poll()` and decoded b
 | `0x1F4C..0x1F4D` | `+0x0C..+0x0D` | `sig_loss_cnt` | `LE16` | Monotonic transitions into `RX_ST_NO_SIGNAL` |
 | `0x1F4E..0x1F55` | `+0x0E..+0x15` | `hdr_lum` | 4 x `LE16` | `max_display_mastering_lum`, `min_display_mastering_lum`, `max_cll`, `max_fall` (`0` when `!hdr_valid`) |
 | `0x1F56` | `+0x16` | `hdr_aif` | `u8` | `[2:0]` DRM `metadata_id`, `[6:4]` AIF `CC` (`+1` ch when non-zero), `[7]` `acr_active` |
-| `0x1F57` | `+0x17` | `cfg_bits` | `u8` | `[0]` `nosig_hold`, `[1]` `sharpness`, `[2]` `edid_fallback`, `[3]` `deinterlace_bypass` |
+| `0x1F57` | `+0x17` | `cfg_bits` | `u8` | `[0]` `nosig_hold`, `[1]` `sharpness`, `[2]` `edid_fallback`, `[3]` `deinterlace_bypass`, `[4]` `dv_active` (Dolby Vision active, gated on signal), `[5]` `dv_low_latency` (LLDV), `[6]` reserved (`0`), `[7]` `dv_capable` (`1` = DV telemetry supported) |
 | `0x1F58..0x1F5D` | `+0x18..+0x1D` | `acr_n`, `acr_cts` | 2 x `LE24` | 20-bit HDMI ACR `N` and `CTS` (`0` when `!acr_active`) |
 | `0x1F5E..0x1F5F` | `+0x1E..+0x1F` | `clk_chg_cnt` | `LE16` | Monotonic TMDS `RX_IRQ_LINK_TMDS_CHG` events while locked |
 

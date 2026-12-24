@@ -141,7 +141,7 @@ static void tx_send_avi(uint8_t tx_cs, uint8_t clamped) MS_SAMEBANK
         vic |= (uint8_t)(rx_info.aspect_ratio << 4);
     tx_if_buf[1] = vic;
 
-    vic = (rx_info.video_format == 1U && rx_info.hdmi_vic >= 1U && rx_info.hdmi_vic <= 4U)
+    vic = (rx_info.video_format == 1U && (uint8_t)(rx_info.hdmi_vic - 1U) < 4U)
         ? 0U : (rx_info.vic & 0x7FU);
     tx_if_buf[3] = vic;
     tx_if_buf[4] = rx_info.clk_rpt & 0x0FU;
@@ -228,6 +228,13 @@ static void tx_send_drm(void) MS_SAMEBANK
     xcopy(tx_if_buf, rx_hdr_pkt, 26U);
     tx_send_infoframe(INFO_TYPE_DRM, 1U, 26U);
     XBYTE[REG_TX_PKT_CTRL] |= TX_PKT_CTRL_DRM;
+}
+
+void hdmi_tx_sync_vsif(void)
+{
+    if (tx_active == 0U || (XBYTE[REG_TX_DVI_MODE] & 0x01U) != 0U)
+        return;
+    tx_send_vsif();
 }
 
 void hdmi_tx_sync_drm(void)
@@ -360,6 +367,7 @@ static const __code struct reg8_op tx_stop_seq[] = {
     REG8_SET(REG_TX_AVMUTE, 0x06U),
     REG8_CLR(REG_TX_CLK_EN, 0x05U),
     REG8_CLR(REG_TX_RST_CTRL, 0x03U),
+    REG8_CLR(REG_TX_PKT_CFG, 0x01U),
 };
 
 static const __code struct reg8_op tx_init_seq[] = {
@@ -538,15 +546,21 @@ void hdmi_tx_apply(void)
     }
     XBYTE[REG_TX_AVMUTE] |= 0x06U;
     tx_cur_cs = tx_cs;
-    if (tx_hdmi == 0U)
+    if (tx_hdmi == 0U) {
         tx_rt_flags |= TX_RT_IS_DVI;
-    else
+        if (tx_cs != HDMI_RGB) {
+            tx_cs = HDMI_RGB;
+            clamped = 1U;
+        }
+    } else {
         tx_rt_flags &= (uint8_t)~TX_RT_IS_DVI;
-#endif
+    }
+#else
     if (tx_hdmi == 0U && tx_cs != HDMI_RGB) {
         tx_cs = HDMI_RGB;
         clamped = 1U;
     }
+#endif
 
     /* 2. Loop-out CSC (0xF03C..0xF03D); S-series uses 0xF00B[5] vs non-S 0xF00D[5]. */
     XBYTE[REG_RX_SYS_F065]   |= 0x08U;

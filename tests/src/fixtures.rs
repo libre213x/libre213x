@@ -758,8 +758,15 @@ pub fn hdmi_mode(name: &str) -> Option<HdmiModeSpec> {
                 (0xE828, 0x80008000),
             ],
         },
-        "4k30_y444_vsif" => hdmi_mode("4k30_y444")?
-            .with_overrides(true, &[(0xE3E0, 0x00000C03), (0xE368, 0x00000120)]),
+        "4k30_y444_vsif" => hdmi_mode("4k30_y444")?.with_overrides(
+            true,
+            &[
+                (0xE3E0, 0x4900_0C03),
+                (0xE3E4, 0x0000_0005),
+                (0xE368, 0x0000_0120),
+                (0xEF80, 0x0000_8000),
+            ],
+        ),
         "1080p5994_rgb" => hdmi_mode("1080p60_rgb")?.with_overrides(
             true,
             &[

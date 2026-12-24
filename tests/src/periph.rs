@@ -1615,6 +1615,8 @@ impl ChipModel {
         sticky_scdc_err: bool,
     ) {
         cpu.x[0xF024] = spec.src_detect;
+        let pdec_pre = get_le32(&*cpu.x, 0xEF80) & !((1 << 15) | (1 << 27));
+        put_le32(&mut *cpu.x, 0xEF80, pdec_pre);
         for &(addr, val) in &spec.regs {
             put_le32(&mut *cpu.x, usize::from(addr), val);
         }
@@ -1673,7 +1675,7 @@ impl ChipModel {
         put_le32(&mut *cpu.x, 0xE180, 0x0000_0000);
         put_le32(&mut *cpu.x, 0xE360, 0x1000_0001);
         cpu.x[0xE4C0..0xE4E0].fill(0);
-        let pdec = get_le32(&*cpu.x, 0xEF80) & !(0xC000_0000u32);
+        let pdec = get_le32(&*cpu.x, 0xEF80) & !(0xC000_0000u32 | (1 << 15) | (1 << 27));
         put_le32(&mut *cpu.x, 0xEF80, pdec);
         let v = get_le32(&*cpu.x, 0xEFE0) | (1 << 6);
         put_le32(&mut *cpu.x, 0xEFE0, v);

@@ -102,6 +102,7 @@ import {
   crc16CcittFalse,
   decodeFlashSizeCompat,
   decodeMscfBody,
+  decodeTelemetryExt,
   encodeBulkFlashArm,
   encodeColdReset,
   encodeEraseSector,
@@ -155,6 +156,7 @@ import {
 } from './js/presets.js';
 
 import {
+  formatTelemetryLine as configFormatTelemetryLine,
   handleConnect as configHandleConnect,
   handleEdidFile as configHandleEdidFile,
   handlePresetApply as configHandlePresetApply,
@@ -2287,6 +2289,53 @@ test('telemetry: decodes 0x1F20 TM + 0x1F40 T2 XRAM mirrors and rejects stock fi
   assert.equal(snap.ext.lockLossCnt, 2);
   assert.equal(snap.ext.sigLossCnt, 1);
   assert.equal(snap.ext.clkChgCnt, 3);
+  assert.equal(snap.ext.dvCapable, false);
+  assert.equal(snap.ext.dvActive, false);
+  assert.equal(snap.ext.dvLowLatency, false);
+
+  // Legacy 0x1F57 = 0x0F / 0x30 (bit 7 == 0): DV bits ignored for T2 v1 compat
+  t2[23] = 0x0F;
+  const legacyExt = decodeTelemetryExt(t2);
+  assert.equal(legacyExt.cfgNosigHold, true);
+  assert.equal(legacyExt.cfgDeinterlaceBypass, true);
+  assert.equal(legacyExt.dvCapable, false);
+  assert.equal(legacyExt.dvActive, false);
+  assert.equal(legacyExt.dvLowLatency, false);
+
+  t2[23] = 0x30;
+  const uncapExt = decodeTelemetryExt(t2);
+  assert.equal(uncapExt.dvCapable, false);
+  assert.equal(uncapExt.dvActive, false);
+  assert.equal(uncapExt.dvLowLatency, false);
+
+  // DV capable, inactive (0x80)
+  t2[23] = 0x80;
+  const capSnap = await dev.readTelemetry();
+  assert.equal(capSnap.ext.dvCapable, true);
+  assert.equal(capSnap.ext.dvActive, false);
+  assert.equal(capSnap.ext.dvLowLatency, false);
+  assert.equal(configFormatTelemetryLine(capSnap).includes('DV:'), false);
+
+  // Standard Dolby Vision (0x90)
+  t2[23] = 0x90;
+  const stdSnap = await dev.readTelemetry();
+  assert.equal(stdSnap.ext.dvCapable, true);
+  assert.equal(stdSnap.ext.dvActive, true);
+  assert.equal(stdSnap.ext.dvLowLatency, false);
+  assert.equal(configFormatTelemetryLine(stdSnap).includes('DV:standard'), true);
+
+  // Low-Latency Dolby Vision (0xB0)
+  t2[23] = 0xB0;
+  const lldvSnap = await dev.readTelemetry();
+  assert.equal(lldvSnap.ext.dvCapable, true);
+  assert.equal(lldvSnap.ext.dvActive, true);
+  assert.equal(lldvSnap.ext.dvLowLatency, true);
+  assert.equal(configFormatTelemetryLine(lldvSnap).includes('DV:lldv'), true);
+
+  // No-signal snapshot suppresses DV: in telemetry line
+  tm[4] &= ~0x01;
+  const nosigSnap = await dev.readTelemetry();
+  assert.equal(configFormatTelemetryLine(nosigSnap).includes('DV:'), false);
 
   // Stock firmware (zeroed 0x1F20) throws clean error
   const stockMock = new MockHidDevice({ vid: 0x345F, pid: 0x2133, family: ChipFamily.V3, openCfg: null });

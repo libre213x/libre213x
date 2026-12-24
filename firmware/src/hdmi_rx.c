@@ -41,7 +41,6 @@
 #define RX_IRQ_PKT_N_CHG            (1UL << 23)
 #define RX_IRQ_PKT_AVI_CHG          (1UL << 24)
 #define RX_IRQ_PKT_AIF_CHG          (1UL << 25)
-#define RX_IRQ_PKT_VSI_CHG          (1UL << 27)
 #define RX_IRQ_AFIFO_ERR_MASK       ((1UL << 4) | (1UL << 3))
 #define RX_AFIFO_STS_MASK           0x1FUL
 #define RX_AFIFO_STS_WEDGED         0x1DUL
@@ -216,8 +215,12 @@ void hdmi_rx_poll(void) { }
 static __xdata struct video_timing meas_timing;
 static __xdata struct video_timing tmp_timing;
 static __xdata struct hdmi_info tmp_info;
-static __xdata uint8_t rx_hdr_tmp[26];
+static __xdata uint8_t rx_hdr_tmp[27];
 static __xdata uint8_t rx_hdr_ticks;
+static __xdata uint8_t rx_vsi_active;
+static __xdata uint8_t rx_vsi_ticks;
+static __xdata uint8_t rx_dv_flags;
+static __xdata uint8_t rx_dv_ticks;
 struct rx_fsm_vars {
     uint16_t tmds_sample0;
     uint8_t  settle_ticks;
@@ -231,6 +234,8 @@ struct rx_fsm_vars {
     uint8_t  rx_hdcp_aksv;
 };
 static __xdata struct rx_fsm_vars rx_v;
+static __xdata uint8_t rx_src_det;
+static __xdata uint16_t rx_live_tmds;
 #define tmds_sample0       rx_v.tmds_sample0
 #define settle_ticks       rx_v.settle_ticks
 #define mdt_clean_ticks    rx_v.mdt_clean_ticks
@@ -251,7 +256,6 @@ static __xdata uint16_t tm_cnt[4];
 #define tm_sig_loss_cnt  tm_cnt[2]
 #define tm_clk_chg_cnt   tm_cnt[3]
 static __xdata uint8_t rx_u32[4];
-static __xdata uint32_t rx_scratch32;
 #if MS_TX_CTRL_CAPABLE && MS_IS_S_SERIES
 static __xdata uint8_t p21_armed;
 static __xdata uint8_t p21_low_cnt;
@@ -300,7 +304,7 @@ static void rx_w32_u16(uint16_t addr, uint16_t v) MS_SAMEBANK
 
 static uint16_t rx_u32_16(uint8_t ofs) MS_SAMEBANK
 {
-    return (uint16_t)rx_u32[ofs] | ((uint16_t)rx_u32[ofs + 1U] << 8);
+    return *(const __xdata uint16_t *)&rx_u32[ofs];
 }
 
 static uint16_t rx_read_lo16(uint16_t addr) MS_SAMEBANK
@@ -570,13 +574,21 @@ static void ceavid_bit1_apply(uint8_t on) MS_SAMEBANK
     rx_w32(RX_VID_OUT_CFG);
 }
 
-static void rx_read_pkt_block(uint16_t reg, __xdata uint8_t *dst, uint8_t n_regs) MS_SAMEBANK
+static void rx_read_pkt_block(uint16_t reg, uint8_t n_regs) MS_SAMEBANK
 {
+    volatile __xdata uint8_t *p = &XBYTE[reg];
+    __xdata uint8_t *dst = &rx_hdr_tmp[3];
+
     while (n_regs-- != 0U) {
-        rx_r32(reg);
-        xcopy(dst, rx_u32, 4U);
-        dst += 4U;
-        reg += 4U;
+        rx_saved_ea = EA;
+        EA = 0;
+        dst[0] = p[0];
+        dst[1] = p[1];
+        dst[2] = p[2];
+        dst[3] = p[3];
+        EA = rx_saved_ea;
+        p += 4;
+        dst += 4;
     }
 }
 
@@ -589,10 +601,25 @@ static uint8_t rx_xcmp_ne(const __xdata uint8_t *a, const __xdata uint8_t *b, ui
     return 0U;
 }
 
+static uint8_t rx_info_cmp(uint8_t ofs, uint8_t n) MS_SAMEBANK
+{
+    return rx_xcmp_ne((const __xdata uint8_t *)&tmp_info + ofs,
+                      (const __xdata uint8_t *)&rx_info + ofs, n);
+}
+
+static uint8_t rx_hdr_tmp_csum(uint8_t sum, uint8_t n) MS_SAMEBANK
+{
+    const __xdata uint8_t *p = rx_hdr_tmp;
+
+    while (n-- != 0U)
+        sum = (uint8_t)(sum + *p++);
+    return sum;
+}
+
 static uint8_t rx_u20_nonzero(uint16_t addr) MS_SAMEBANK
 {
     rx_r32(addr);
-    return (rx_u32[0] != 0U || rx_u32[1] != 0U || (rx_u32[2] & 0x0FU) != 0U) ? 1U : 0U;
+    return ((rx_u32[0] | rx_u32[1] | (rx_u32[2] & 0x0FU)) != 0U) ? 1U : 0U;
 }
 
 static void tm_write_hdr(__xdata uint8_t *p, uint8_t m1) MS_SAMEBANK
@@ -683,13 +710,21 @@ static void rx_hdr_clear(void) MS_SAMEBANK
     xzero(rx_hdr_pkt, 26U);
 }
 
-#if MS_HAS_HDMI_TX
-static void rx_vsi_clear(void) MS_SAMEBANK
+static uint8_t rx_vsi_clear(void) MS_SAMEBANK
 {
+    uint8_t chg = (rx_info.video_format != 0U) ? 0x04U : 0x08U;
+
+    rx_vsi_active = 0U;
+    rx_vsi_ticks = 0U;
+    rx_dv_flags = 0U;
+    rx_dv_ticks = 0U;
+    xzero(&rx_info.video_format, 3U);
+#if MS_HAS_HDMI_TX
     rx_vsi_valid = 0U;
     rx_vsi_len = 0U;
-}
 #endif
+    return chg;
+}
 
 static void rx_reset_state_vars(void) MS_SAMEBANK
 {
@@ -740,9 +775,7 @@ void hdmirx_init(void)
         xzero((volatile __xdata uint8_t *)tm_cnt, (uint8_t)sizeof(tm_cnt));
     }
     rx_hdr_clear();
-#if MS_HAS_HDMI_TX
-    rx_vsi_clear();
-#endif
+    (void)rx_vsi_clear();
 #if MS_TX_CTRL_CAPABLE && MS_IS_S_SERIES
     p21_armed = P2_1 ? 1U : 0U;
     p21_low_cnt = 0U;
@@ -873,7 +906,7 @@ static uint8_t rx_measure_timing(void) MS_SAMEBANK
     hfp                   = rx_u32_16(0U);
     tmp_timing.hsyncwidth = rx_u32_16(2U);
 
-    if (tmp_timing.hactive < TIM_MIN_DIM || tmp_timing.hactive > TIM_MAX_HACT)
+    if ((uint16_t)(tmp_timing.hactive - TIM_MIN_DIM) > (uint16_t)(TIM_MAX_HACT - TIM_MIN_DIM))
         return 0U;
     if (hblk < hfp || hblk > (uint16_t)(TIM_MAX_HTOT - tmp_timing.hactive))
         return 0U;
@@ -889,28 +922,28 @@ static uint8_t rx_measure_timing(void) MS_SAMEBANK
             || tmp_timing.vtotal > TIM_MAX_ILACE_VTOT)
             return 0U;
         /* Convert per-field line count to full-frame total (CTA-861 VIC 39 1080i50 is 2x625). */
-        if (tmp_timing.vtotal == CTA_1080I50_FIELD_LINES)
-            tmp_timing.vtotal = (uint16_t)(CTA_1080I50_FIELD_LINES * 2U);
-        else
-            tmp_timing.vtotal = (uint16_t)((tmp_timing.vtotal << 1)
-                                           + ((tmp_timing.vtotal & 1U) ? -1 : 1));
+        tmp_timing.vtotal = (tmp_timing.vtotal == CTA_1080I50_FIELD_LINES)
+                          ? (uint16_t)(CTA_1080I50_FIELD_LINES * 2U)
+                          : (uint16_t)(((tmp_timing.vtotal & (uint16_t)~1U) << 1) | 1U);
     } else if (tmp_timing.vactive > TIM_MAX_VACT || tmp_timing.vtotal > TIM_MAX_VTOT) {
         return 0U;
     }
 
     /* Cap hfreq before * 100UL so 32-bit multiplication can never overflow. */
-    rx_scratch32 = mdt_get_hfreq();
-    if (rx_scratch32 == 0UL || rx_scratch32 > TIM_MAX_HFREQ_HZ)
-        return 0U;
-    rx_scratch32 = (rx_scratch32 * 100UL) / (uint32_t)tmp_timing.vtotal;
-    if ((tmp_timing.polarity & 1U) == 0U) {
-        rx_scratch32 <<= 1;
-        tmp_timing.vactive <<= 1;
+    {
+        uint32_t vf = mdt_get_hfreq();
+        if (vf == 0UL || vf > TIM_MAX_HFREQ_HZ)
+            return 0U;
+        vf = (vf * 100UL) / (uint32_t)tmp_timing.vtotal;
+        if ((tmp_timing.polarity & 1U) == 0U) {
+            vf <<= 1;
+            tmp_timing.vactive <<= 1;
+        }
+        if ((vf - (uint32_t)VFREQ_MIN_X100)
+            > (uint32_t)(VFREQ_MAX_X100 - VFREQ_MIN_X100))
+            return 0U;
+        tmp_timing.vfreq = (uint16_t)vf;
     }
-    if ((rx_scratch32 - (uint32_t)VFREQ_MIN_X100)
-        > (uint32_t)(VFREQ_MAX_X100 - VFREQ_MIN_X100))
-        return 0U;
-    tmp_timing.vfreq = (uint16_t)rx_scratch32;
 
     tmp_timing.vsyncwidth = rx_read_hi16(RX_TIM_VSYNC);
     tmp_timing.voffset    = (uint16_t)(rx_read_lo16(RX_TIM_VBACK) + tmp_timing.vsyncwidth);
@@ -934,13 +967,13 @@ static uint8_t hdmi_rx_read_color_depth(uint8_t cs) MS_SAMEBANK
     if (cs == HDMI_YCBCR422)
         return 0U;
     rx_r32(RX_LINK_STS);
-    dcm = (uint8_t)(rx_u32[3] >> 4);
-    if (dcm < 4U || dcm > 7U)
+    dcm = (uint8_t)((rx_u32[3] >> 4) - 4U);
+    if (dcm > 3U)
         return 0U;
     rx_r32(RX_PKT_GCP);
     if ((rx_u32[0] & 0xF0U) == 0U)
         return 0U;
-    return (uint8_t)(dcm - 4U);
+    return dcm;
 }
 
 /* Reads InfoFrame and link status into static tmp_info, one 32-bit reg at a time. */
@@ -948,7 +981,6 @@ static void hdmi_rx_read_tmp_config(void) MS_SAMEBANK
 {
     uint8_t c;
     uint8_t itc;
-    uint8_t vfmt;
 
     rx_r32(RX_PKT_STS);
     tmp_info.hdmi_flag = (rx_u32[3] & 0x10U) ? 0U : 1U;
@@ -972,37 +1004,7 @@ static void hdmi_rx_read_tmp_config(void) MS_SAMEBANK
 
     tmp_info.color_depth = hdmi_rx_read_color_depth(tmp_info.color_space);
 
-    rx_r32(RX_PKT_VSI_ST0);
-#if MS_HAS_HDMI_TX
-    xcopy(rx_vsi_pkt, rx_u32, 3U);
-#endif
-    xzero(&tmp_info.video_format, 3U);
-    if (rx_u32[0] == 0x03U && rx_u32[1] == 0x0CU && rx_u32[2] == 0x00U) {
-        rx_r32(RX_PKT_VSI0);
-        vfmt = (uint8_t)((rx_u32[0] >> 5) & 0x07U);
-        if (vfmt == 1U || vfmt == 2U) {
-            tmp_info.video_format = vfmt;
-            if (vfmt == 1U)
-                tmp_info.hdmi_vic = rx_u32[1];
-            else
-                tmp_info.structure_3d = (uint8_t)((rx_u32[2] >> 4) & 0x0FU);
-        }
-    }
-#if MS_HAS_HDMI_TX
-    {
-        uint8_t vlen;
-
-        rx_r32(RX_PKT_VSI_ST1);
-        vlen = rx_u32[0] & 0x1FU;
-        rx_read_pkt_block(RX_PKT_VSI0, &rx_vsi_pkt[3], 6U);
-        rx_vsi_valid = 0U;
-        rx_vsi_len = 0U;
-        if ((rx_vsi_pkt[0] | rx_vsi_pkt[1] | rx_vsi_pkt[2]) != 0U) {
-            rx_vsi_len = (vlen >= 3U && vlen <= 27U) ? vlen : 27U;
-            rx_vsi_valid = 1U;
-        }
-    }
-#endif
+    xcopy(&tmp_info.video_format, &rx_info.video_format, 3U);
 
     rx_r32(RX_PKT_AIF0);
     tmp_info.audio_channels = rx_u32[0] & 0x07U;
@@ -1011,10 +1013,71 @@ static void hdmi_rx_read_tmp_config(void) MS_SAMEBANK
     tmp_info.audio_ca = rx_u32[3];
 }
 
+/* Returns bitmask: 0x01=vsi_evt, 0x02=dv_evt, 0x04=vid_chg, 0x08=vsi_pkt_chg. */
+static uint8_t rx_read_vsi_infoframe(void) MS_SAMEBANK
+{
+    uint8_t vlen;
+    uint8_t sum;
+    uint8_t res = 0x01U;
+
+    if (rx_info.hdmi_flag == 0U)
+        return 0U;
+
+    rx_r32(RX_PKT_VSI_ST1);
+    vlen = rx_u32[0] & 0x1FU;
+    if ((uint8_t)(vlen - 3U) > 24U)
+        return 0U;
+
+    rx_r32(RX_PKT_VSI_ST0);
+    if ((rx_u32[0] | rx_u32[1] | rx_u32[2]) == 0U)
+        return 0U;
+    sum = (uint8_t)(0x82U + vlen + rx_u32[3]);
+    xcopy(rx_hdr_tmp, rx_u32, 3U);
+    rx_read_pkt_block(RX_PKT_VSI0, (uint8_t)(vlen >> 2));
+    if (rx_hdr_tmp_csum(sum, vlen) != 0U)
+        return 0U;
+
+    rx_vsi_active = 1U;
+    rx_vsi_ticks = 0U;
+    xzero(rx_u32, 3U);
+
+    if (rx_hdr_tmp[2] == 0x00U) {
+        uint8_t pb4 = rx_hdr_tmp[3];
+        if (rx_hdr_tmp[0] == 0x46U && rx_hdr_tmp[1] == 0xD0U && vlen >= 4U) {
+            res |= 0x02U;
+            rx_dv_ticks = 0U;
+            rx_dv_flags = (pb4 & 0x02U) ? ((pb4 & 0x01U) ? 0x30U : 0x10U) : 0U;
+        } else if (rx_hdr_tmp[0] == 0x03U && rx_hdr_tmp[1] == 0x0CU && vlen >= 5U) {
+            uint8_t vfmt = (uint8_t)(pb4 >> 5);
+            if (vfmt == 1U) {
+                rx_u32[0] = 1U;
+                rx_u32[1] = rx_hdr_tmp[4];
+            } else if (vfmt == 2U) {
+                rx_u32[0] = 2U;
+                if (vlen >= 6U)
+                    rx_u32[2] = (uint8_t)(rx_hdr_tmp[5] >> 4);
+            }
+        }
+    }
+    if (rx_xcmp_ne(&rx_info.video_format, rx_u32, 3U) != 0U) {
+        xcopy(&rx_info.video_format, rx_u32, 3U);
+        res |= 0x04U;
+    }
+
+#if MS_HAS_HDMI_TX
+    if (rx_vsi_len != vlen || rx_xcmp_ne(rx_vsi_pkt, rx_hdr_tmp, vlen) != 0U) {
+        xcopy(rx_vsi_pkt, rx_hdr_tmp, vlen);
+        rx_vsi_len = vlen;
+        rx_vsi_valid = 1U;
+        res |= 0x08U;
+    }
+#endif
+    return res;
+}
+
 static void rx_read_drm_infoframe(void) MS_SAMEBANK
 {
     uint8_t sum;
-    uint8_t i;
 
     rx_r32(RX_PKT_DRM_HDR);
     if (rx_u32[0] != 0x01U || rx_u32[1] != 0x1AU)
@@ -1023,13 +1086,11 @@ static void rx_read_drm_infoframe(void) MS_SAMEBANK
     rx_r32(RX_PKT_DRM0);
     sum = (uint8_t)(0x87U + 0x01U + 0x1AU + rx_u32[0]);
     xcopy(rx_hdr_tmp, &rx_u32[1], 3U);
-    rx_read_pkt_block(RX_PKT_DRM1, &rx_hdr_tmp[3], 5U);
+    rx_read_pkt_block(RX_PKT_DRM1, 5U);
     rx_r32(RX_PKT_DRM6);
     xcopy(&rx_hdr_tmp[23], rx_u32, 3U);
 
-    for (i = 0U; i < 26U; i++)
-        sum = (uint8_t)(sum + rx_hdr_tmp[i]);
-    if (sum != 0U)
+    if (rx_hdr_tmp_csum(sum, 26U) != 0U)
         return;
 
 #if MS_HAS_HDMI_TX
@@ -1185,9 +1246,7 @@ static void rx_drop_lock(void) MS_SAMEBANK
     }
     rx_hdcp_aksv = 0U;
     rx_hdr_clear();
-#if MS_HAS_HDMI_TX
-    rx_vsi_clear();
-#endif
+    (void)rx_vsi_clear();
     rx_set_av_mute(1U);
 #if MS_IS_S_SERIES && MS_HAS_EXT_CODEC && MS_UAC_OUT
     rx_notify_uac_out_route();
@@ -1324,24 +1383,30 @@ static void rx_drop_to_debounce(void) MS_SAMEBANK
 
 static void rx_commit_lock(void) MS_SAMEBANK
 {
-    uint8_t avi_rcv;
-    uint8_t drm_rcv;
+    uint8_t rcv = 0U;
 #if MS_HAS_OVERLAY
     uint8_t was_overlay = overlay_active();
 #endif
 
     rx_r32(RX_IRQ_PKT_STS);
-    avi_rcv = (rx_u32[2] & 0x04U) ? 1U : 0U;
-    drm_rcv = (rx_u32[3] & 0xC0U) ? 1U : 0U;
+    if ((rx_u32[2] & 0x04U) != 0U)
+        rcv |= 0x01U;
+    if ((rx_u32[1] & 0x80U) != 0U || (rx_u32[3] & 0x08U) != 0U)
+        rcv |= 0x02U;
+    if ((rx_u32[3] & 0xC0U) != 0U)
+        rcv |= 0x04U;
     if ((rx_u32[0] | rx_u32[1] | rx_u32[2] | rx_u32[3]) != 0U)
         rx_w32(RX_IRQ_PKT_CLR);
 
     hdmi_rx_read_tmp_config();
     copy_tmp_to_rx_info();
     rx_hdr_clear();
-    if (drm_rcv != 0U)
+    if ((rcv & 0x04U) != 0U)
         rx_read_drm_infoframe();
-    if (avi_rcv == 0U) {
+    (void)rx_vsi_clear();
+    if (rx_info.hdmi_flag != 0U && (rcv & 0x02U) != 0U)
+        (void)rx_read_vsi_infoframe();
+    if ((rcv & 0x01U) == 0U) {
         rx_info.vic = 0U;
         xzero(&rx_info.clk_rpt, 8U);
         rx_info.color_depth = hdmi_rx_read_color_depth(HDMI_RGB);
@@ -1438,24 +1503,23 @@ reset_wedge:
 
 static void rx_step_locked(void) MS_SAMEBANK
 {
-    uint8_t aud_reconf = 0U;
-    uint8_t drm_evt = 0U;
-    uint8_t b2;
-    uint8_t b3;
+    /* flags bits: [0]=vsi_evt, [1]=dv_evt, [2]=vid_chg, [3]=vsi_pkt_chg,
+     *             [4]=aud_chg, [5]=drm_evt, [6]=aud_reconf. */
+    uint8_t flags = 0U;
+    uint8_t b3 = 0U;
 
     if (phy_reinit_retries < 3U && phy_mode_step() != 0U && md_recheck_ticks == 0U)
         md_recheck_ticks = 1U;
 
-    if (rx_check_and_clr_tim_chg() != 0U && md_recheck_ticks == 0U) {
-        rx_drop_to_debounce();
-        return;
-    }
+    if (rx_check_and_clr_tim_chg() != 0U && md_recheck_ticks == 0U)
+        goto drop_debounce;
 
     if (md_recheck_ticks > 0U) {
         md_recheck_ticks++;
         if (md_recheck_ticks >= 7U) {
             md_recheck_ticks = 0U;
             if (rx_measure_timing() == 0U || tmp_timing_differs_meas() != 0U) {
+            drop_debounce:
                 rx_drop_to_debounce();
                 return;
             }
@@ -1463,52 +1527,76 @@ static void rx_step_locked(void) MS_SAMEBANK
     }
 
     rx_r32(RX_IRQ_PKT_STS);
-    b2 = rx_u32[2] & 0xC0U;
+    rx_u32[1] &= 0x80U;
+    rx_u32[2] &= 0xC0U;
     b3 = rx_u32[3] & 0xCBU;
-    if ((b2 | b3) != 0U) {
-        xzero(rx_u32, 2U);
-        rx_u32[2] = b2;
+    if ((rx_u32[1] | rx_u32[2] | b3) != 0U) {
+        rx_u32[0] = 0U;
         rx_u32[3] = b3;
         rx_w32(RX_IRQ_PKT_CLR);
+        if (rx_u32[1] != 0U)
+            b3 |= 0x04U;
+        if (rx_u32[2] != 0U
+            && hdmi_rx_audio_config(locked_tmds, (rx_u32[2] & 0x80U) ? 1U : 0U) != 0U)
+            flags |= 0x40U;
         if ((b3 & 0xC0U) != 0U) {
             rx_read_drm_infoframe();
-            drm_evt = 1U;
+            flags |= 0x20U;
         }
-        if ((b3 & 0x0BU) != 0U) {
-            uint8_t vid_chg;
-            uint8_t aud_chg;
-
-            if ((b3 & 0x09U) != 0U
-                && drm_evt == 0U && rx_hdr_valid != 0U && rx_hdr_ticks < 35U)
-                rx_hdr_ticks = 35U;
+        if ((b3 & 0x09U) != 0U
+            && (flags & 0x20U) == 0U && rx_hdr_valid != 0U && rx_hdr_ticks < 35U)
+            rx_hdr_ticks = 35U;
+        if ((b3 & 0x03U) != 0U) {
             hdmi_rx_read_tmp_config();
-            vid_chg = (tmp_info.hdmi_flag != rx_info.hdmi_flag
-                       || tmp_info.vic != rx_info.vic
-                       || rx_xcmp_ne(&tmp_info.clk_rpt, &rx_info.clk_rpt, 11U) != 0U)
-                    ? 1U : 0U;
-            aud_chg = rx_xcmp_ne(&tmp_info.audio_channels, &rx_info.audio_channels, 2U);
-            if (vid_chg != 0U || aud_chg != 0U) {
+            if (rx_info_cmp(0U, 2U) != 0U
+                || rx_info_cmp((uint8_t)offsetof(struct hdmi_info, clk_rpt), 8U) != 0U)
+                flags |= 0x04U;
+            if (rx_info_cmp((uint8_t)offsetof(struct hdmi_info, audio_channels), 2U) != 0U)
+                flags |= 0x10U;
+            if ((flags & 0x14U) != 0U)
                 copy_tmp_to_rx_info();
-                if (vid_chg != 0U)
-                    rx_apply_video_stage();
-#if MS_HAS_HDMI_TX
-                hdmi_tx_apply();
-#endif
-            }
         }
-        if (b2 != 0U) {
-            aud_reconf = hdmi_rx_audio_config(locked_tmds, (b2 & 0x80U) ? 1U : 0U);
+        if (rx_info.hdmi_flag == 0U) {
+            if (rx_vsi_active != 0U)
+                flags |= rx_vsi_clear();
+        } else if ((b3 & 0x0CU) != 0U) {
+            flags |= rx_read_vsi_infoframe();
         }
     }
-    if (drm_evt == 0U && rx_hdr_valid != 0U) {
-        rx_hdr_ticks++;
-        if (rx_hdr_ticks >= 50U) {
+    if ((flags & 0x20U) == 0U && rx_hdr_valid != 0U) {
+        if (++rx_hdr_ticks >= 50U) {
             rx_hdr_clear();
 #if MS_HAS_HDMI_TX
             hdmi_tx_sync_drm();
 #endif
         }
     }
+    if ((flags & 0x01U) == 0U && rx_vsi_active != 0U) {
+        if ((b3 & 0x01U) != 0U && rx_vsi_ticks < 35U)
+            rx_vsi_ticks = 35U;
+        if (++rx_vsi_ticks >= 50U)
+            flags |= rx_vsi_clear();
+    }
+    if ((flags & 0x02U) == 0U && rx_dv_flags != 0U) {
+        if ((b3 & 0x01U) != 0U && rx_dv_ticks < 35U)
+            rx_dv_ticks = 35U;
+        if (++rx_dv_ticks >= 50U) {
+            rx_dv_flags = 0U;
+            rx_dv_ticks = 0U;
+        }
+    }
+    if ((flags & 0x14U) != 0U) {
+        if ((flags & 0x04U) != 0U)
+            rx_apply_video_stage();
+#if MS_HAS_HDMI_TX
+        hdmi_tx_apply();
+#endif
+    }
+#if MS_HAS_HDMI_TX
+    else if ((flags & 0x08U) != 0U) {
+        hdmi_tx_sync_vsif();
+    }
+#endif
     rx_dc_tmp = hdmi_rx_read_color_depth(rx_info.color_space);
     if (rx_dc_tmp != rx_info.color_depth) {
         rx_drop_lock();
@@ -1516,7 +1604,7 @@ static void rx_step_locked(void) MS_SAMEBANK
         rx_enter_clk_settle(hdmi_rx_get_tmds_clk());
         return;
     }
-    if (aud_reconf == 0U) {
+    if ((flags & 0x40U) == 0U) {
         rx_r32(RX_IRQ_AFIFO_STS);
         if ((rx_u32[0] & (uint8_t)RX_IRQ_AFIFO_ERR_MASK) != 0U) {
             rx_w32_u16(RX_IRQ_AFIFO_CLR, rx_u32[0] & (uint8_t)RX_IRQ_AFIFO_ERR_MASK);
@@ -1574,11 +1662,11 @@ void hdmi_rx_reapply_raw_bypass(void)
 }
 
 /* Poll DWC HDMI RX HDCP encryption (0xE0FC[9], 0xEFE0[25] AKSV) and GCP AVMUTE (0xE380[1]). */
-static void rx_hdcp_avmute_poll(uint8_t src_det) MS_SAMEBANK
+static void rx_hdcp_avmute_poll(void) MS_SAMEBANK
 {
     uint8_t st = 0U;
 
-    if (src_det == 0U) {
+    if (rx_src_det == 0U) {
         rx_hdcp_aksv = 0U;
         rx_hdcp_status = 0U;
         return;
@@ -1616,54 +1704,63 @@ static void tm_w16_x(uint8_t ofs, const __xdata uint8_t *src) MS_SAMEBANK
     EA = rx_saved_ea;
 }
 
+static const __code uint8_t tm_in_ofs[4] = {
+    (uint8_t)offsetof(struct video_timing, hactive),
+    (uint8_t)offsetof(struct video_timing, vactive),
+    (uint8_t)offsetof(struct video_timing, vfreq),
+    (uint8_t)offsetof(struct video_timing, pixclk),
+};
+
 /* Compact 32-byte LE telemetry mirror (0x1F20..0x1F3A; +0x1B..0x1F owned by ISRs)
  * plus extended 32-byte LE diagnostics block (0x1F40..0x1F5F, magic "T2" v1). */
-static void telemetry_mirror_update(uint8_t src_det, uint16_t live_tmds) MS_SAMEBANK
+static void telemetry_mirror_update(void) MS_SAMEBANK
 {
     uint8_t flags;
     uint8_t sig = signal_present;
-    uint8_t hdr_on = (sig != 0U && rx_hdr_valid != 0U) ? 1U : 0U;
-    uint8_t b;
+    uint8_t i;
 
     XBYTE[XRAM_TELEMETRY_BASE + 0x03U] = ++tm_seq;
 
     flags = (uint8_t)((av_muted ? 0x04U : 0U)
                       | (video_running ? 0x08U : 0U)
                       | (((in_timing.polarity ^ 0x01U) & 0x07U) << 4));
-    b = (uint8_t)((rx_hdcp_status & 0x03U) << 6);
 
-    xzero(&XBYTE[XRAM_TELEMETRY_BASE + 0x0EU], 3U);
-    XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x03U] = (uint8_t)(raw_bypass_mode & 0x03U);
-    XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x04U] = 0U;
-    XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x05U] = src_det ? 0x80U : 0U;
     if (sig != 0U) {
         flags |= (uint8_t)(0x01U
                            | (rx_info.hdmi_flag ? 0x02U : 0U)
-                           | (hdr_on ? 0x80U : 0U));
+                           | (rx_hdr_valid ? 0x80U : 0U));
         XBYTE[XRAM_TELEMETRY_BASE + 0x0EU] = (uint8_t)((rx_info.color_space & 0x03U)
                               | ((rx_info.color_depth & 0x03U) << 2)
                               | ((rx_info.clk_rpt & 0x0FU) << 4));
         XBYTE[XRAM_TELEMETRY_BASE + 0x0FU] = rx_info.colorimetry;
         XBYTE[XRAM_TELEMETRY_BASE + 0x10U] = rx_info.vic;
-        b |= rx_info.avi_q_yq & 0x33U;
-        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x03U] |= (uint8_t)(((rx_info.video_format & 0x03U) << 2)
+        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x03U] = (uint8_t)((raw_bypass_mode & 0x03U)
+                              | ((rx_info.video_format & 0x03U) << 2)
                               | ((rx_info.structure_3d & 0x0FU) << 4));
         XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x04U] = rx_info.hdmi_vic;
-        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x05U] |= (uint8_t)((rx_info.scan_info & 0x03U)
+        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x05U] = (uint8_t)(0x80U
+                              | (rx_info.scan_info & 0x03U)
                               | ((rx_info.aspect_ratio & 0x03U) << 2)
                               | ((rx_info.avi_it_content & 0x07U) << 4));
+    } else {
+        XBYTE[XRAM_TELEMETRY_BASE + 0x0EU] = 0U;
+        XBYTE[XRAM_TELEMETRY_BASE + 0x0FU] = 0U;
+        XBYTE[XRAM_TELEMETRY_BASE + 0x10U] = 0U;
+        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x03U] = (uint8_t)(raw_bypass_mode & 0x03U);
+        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x04U] = 0U;
+        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x05U] = rx_src_det ? 0x80U : 0U;
     }
     XBYTE[XRAM_TELEMETRY_BASE + 0x04U] = flags;
     XBYTE[XRAM_TELEMETRY_BASE + 0x05U] = rx_state;
-    tm_w16_x(0x06U, (const __xdata uint8_t *)&in_timing.hactive);
-    tm_w16_x(0x08U, (const __xdata uint8_t *)&in_timing.vactive);
-    tm_w16_x(0x0AU, (const __xdata uint8_t *)&in_timing.vfreq);
-    tm_w16_x(0x0CU, (const __xdata uint8_t *)&in_timing.pixclk);
-    XBYTE[XRAM_TELEMETRY_BASE + 0x11U] = b;
+    for (i = 0U; i < 4U; i++)
+        tm_w16_x((uint8_t)(0x06U + (i << 1)),
+                 (const __xdata uint8_t *)&in_timing + tm_in_ofs[i]);
+    XBYTE[XRAM_TELEMETRY_BASE + 0x11U] = (uint8_t)(((rx_hdcp_status & 0x03U) << 6)
+                                                   | (sig ? (rx_info.avi_q_yq & 0x33U) : 0U));
     xcopy(&XBYTE[XRAM_TELEMETRY_BASE + 0x12U], (const __xdata uint8_t *)&out_timing.hactive, 4U);
     XBYTE[XRAM_TELEMETRY_BASE + 0x16U] = stream_fps;
     XBYTE[XRAM_TELEMETRY_BASE + 0x17U] = cur_format;
-    XBYTE[XRAM_TELEMETRY_BASE + 0x18U] = (hdr_on != 0U) ? rx_hdr_eotf : 0xFFU;
+    XBYTE[XRAM_TELEMETRY_BASE + 0x18U] = rx_hdr_eotf;
 #if MS_HAS_HDMI_TX
     XBYTE[XRAM_TELEMETRY_BASE + 0x19U] = (uint8_t)((edid_fsm_state & 0x7FU)
                           | (edid_runtime_override ? 0x80U : 0U));
@@ -1673,34 +1770,33 @@ static void telemetry_mirror_update(uint8_t src_det, uint16_t live_tmds) MS_SAME
     XBYTE[XRAM_TELEMETRY_BASE + 0x1AU] = iec958_fs_code;
 
     tm_w16_x(0x26U, (sig != 0U) ? (const __xdata uint8_t *)&locked_tmds
-                                : (const __xdata uint8_t *)&live_tmds);
+                                : (const __xdata uint8_t *)&rx_live_tmds);
     xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x08U], (const __xdata uint8_t *)tm_cnt, 6U);
-    if (hdr_on != 0U)
-        xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x0EU], &rx_hdr_pkt[18U], 8U);
-    else
-        xzero(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x0EU], 8U);
-    b = (uint8_t)((hdr_on ? (rx_hdr_pkt[1] & 0x07U) : 0U)
-                  | (sig ? ((rx_info.audio_channels & 0x07U) << 4) : 0U));
-    if (sig != 0U && aud_acr_valid != 0U) {
-        b |= 0x80U;
-        xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x18U], (const __xdata uint8_t *)&aud_acr_n, 3U);
-        xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x1BU], (const __xdata uint8_t *)&aud_acr_cts, 3U);
-    } else {
-        xzero(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x18U], 6U);
+    xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x0EU], &rx_hdr_pkt[18U], 8U);
+    {
+        uint8_t b = (uint8_t)((rx_hdr_pkt[1] & 0x07U)
+                              | (sig ? ((rx_info.audio_channels & 0x07U) << 4) : 0U));
+        if (sig != 0U && aud_acr_valid != 0U) {
+            b |= 0x80U;
+            xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x18U], (const __xdata uint8_t *)&aud_acr_n, 3U);
+            xcopy(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x1BU], (const __xdata uint8_t *)&aud_acr_cts, 3U);
+        } else {
+            xzero(&XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x18U], 6U);
+        }
+        XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x16U] = b;
     }
-    XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x16U] = b;
     XBYTE[XRAM_TELEMETRY_EXT_BASE + 0x17U] = (cfg_live.nosig_mode ? 0x01U : 0U)
               | (cfg_live.sharpness ? 0x02U : 0U)
               | (cfg_live.edid_mode ? 0x04U : 0U)
-              | (cfg_live.deinterlace ? 0x08U : 0U);
+              | (cfg_live.deinterlace ? 0x08U : 0U)
+              | 0x80U
+              | rx_dv_flags;
     tm_w16_x(0x3EU, (const __xdata uint8_t *)&tm_clk_chg_cnt);
 }
 
 void hdmi_rx_poll(void)
 {
-    uint8_t src_det;
     uint8_t clk_chg;
-    uint16_t live_tmds;
     uint16_t diff;
 
 #if MS_HAS_HDMI_TX
@@ -1739,29 +1835,28 @@ void hdmi_rx_poll(void)
     }
 #endif
 
-    src_det = (XBYTE[REG_SRC_DETECT] & 0x01U) ? 1U : 0U;
-    if (rx_state == RX_ST_NO_SIGNAL && src_det == 0U) {
+    rx_src_det = (XBYTE[REG_SRC_DETECT] & 0x01U) ? 1U : 0U;
+    if (rx_state == RX_ST_NO_SIGNAL && rx_src_det == 0U) {
         rx_hdcp_aksv = 0U;
         rx_hdcp_status = 0U;
-        telemetry_mirror_update(0U, 0U);
+        rx_live_tmds = 0U;
+        telemetry_mirror_update();
         return;
     }
 
-    live_tmds = hdmi_rx_get_tmds_clk();
+    rx_live_tmds = hdmi_rx_get_tmds_clk();
     rx_r32(RX_IRQ_LINK_STS);
     clk_chg = (rx_u32[0] & 0x40U) ? 1U : 0U;
 
-    if (src_det == 0U || (rx_state >= RX_ST_PHY_BRINGUP && live_tmds < TMDS_CLK_MIN))
+    if (rx_src_det == 0U || (rx_state >= RX_ST_PHY_BRINGUP && rx_live_tmds < TMDS_CLK_MIN))
         goto enter_nosig;
 
     switch (rx_state) {
     case RX_ST_NO_SIGNAL:
         if (clk_chg != 0U)
             goto re_settle;
-        if (live_tmds >= TMDS_CLK_MIN) {
-            phy_reinit_retries = 0U;
-            rx_enter_clk_settle(live_tmds);
-        }
+        if (rx_live_tmds >= TMDS_CLK_MIN)
+            goto enter_settle;
         break;
 
     case RX_ST_CLK_SETTLE:
@@ -1769,22 +1864,23 @@ void hdmi_rx_poll(void)
         re_settle:
             rx_clr_tmds_chg();
             rx_hdcp_aksv = 0U;
+        enter_settle:
             phy_reinit_retries = 0U;
-            rx_enter_clk_settle(live_tmds);
+            rx_enter_clk_settle(rx_live_tmds);
             break;
         }
         settle_ticks++;
         if (settle_ticks >= 4U) {
-            if (live_tmds < TMDS_CLK_MIN)
+            if (rx_live_tmds < TMDS_CLK_MIN)
                 goto enter_nosig;
-            diff = (live_tmds >= tmds_sample0)
-                 ? (uint16_t)(live_tmds - tmds_sample0)
-                 : (uint16_t)(tmds_sample0 - live_tmds);
-            if (diff > (uint16_t)(live_tmds / 50U)) {
-                rx_enter_clk_settle(live_tmds);
+            diff = (rx_live_tmds >= tmds_sample0)
+                 ? (uint16_t)(rx_live_tmds - tmds_sample0)
+                 : (uint16_t)(tmds_sample0 - rx_live_tmds);
+            if (diff > (uint16_t)(rx_live_tmds / 50U)) {
+                rx_enter_clk_settle(rx_live_tmds);
                 break;
             }
-            locked_tmds = live_tmds;
+            locked_tmds = rx_live_tmds;
             rx_state = RX_ST_PHY_BRINGUP;
         }
         break;
@@ -1850,7 +1946,7 @@ void hdmi_rx_poll(void)
         rx_enter_nosig();
         break;
     }
-    rx_hdcp_avmute_poll(src_det);
-    telemetry_mirror_update(src_det, live_tmds);
+    rx_hdcp_avmute_poll();
+    telemetry_mirror_update();
 }
 #endif /* !(MS_DEMO_HOOKS && MS_DEMO_NO_HDMI_RX) */

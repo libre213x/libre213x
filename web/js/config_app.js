@@ -45,6 +45,7 @@ import {
 } from './ui_common.js';
 export {
   decodeImageFileToOsd4bpp,
+  formatTelemetryLine,
   handleConnect,
   handleEdidFile,
   handlePresetApply,
@@ -99,6 +100,9 @@ function formatTelemetryLine(snap) {
   const color = `${m.colorSpaceName} ${m.colorDepthBpc}bpc ${m.quantizationName}`;
   const hdr = m.hdrValid ? ` HDR:${m.hdrEotfName}` : '';
   const hdrLum = m.hdrValid && ext && ext.hdrMaxCll ? `(${ext.hdrMaxCll}/${ext.hdrMaxFall}nit)` : '';
+  const dv = m.signalPresent && ext && ext.dvCapable && ext.dvActive
+    ? ` DV:${ext.dvLowLatency ? 'lldv' : 'standard'}`
+    : '';
   const audRate = ext && ext.measuredAcrRateHz
     ? `${Math.round(ext.measuredAcrRateHz / 1000)}kHz`
     : (m.iec958RateHz ? `${(m.iec958RateHz / 1000).toFixed(1)}kHz` : 'none');
@@ -107,7 +111,7 @@ function formatTelemetryLine(snap) {
   const cnts = ext
     ? ` acq=${ext.lockAcqCnt} loss=${ext.lockLossCnt}/${ext.sigLossCnt}`
     : '';
-  return `${lock} ${mode} ${timing} ${color}${hdr}${hdrLum} aud=${audRate}${audCh ? '/' + audCh : ''} ${vsync}${cnts}`;
+  return `${lock} ${mode} ${timing} ${color}${hdr}${hdrLum}${dv} aud=${audRate}${audCh ? '/' + audCh : ''} ${vsync}${cnts}`;
 }
 
 function formatEdidSummary(summary) {

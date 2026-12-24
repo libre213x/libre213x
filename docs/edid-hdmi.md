@@ -168,6 +168,13 @@ On MS2131 / MS2131S, HDMI TX (`0xFB09..0xFB0F`) provides a dedicated per-frame D
 | `edid_mode = fallback` (`1`) | Disables downstream DDC cloning on TX chips and serves the compiled SDR-only `fallback_edid` (no CTA-861 `0x05` / `0x06` blocks) | `ms213xtool config set edid_mode fallback` (`config save` for NVS), UVC XU CS `6`, or `ms213xtool image patch in.bin out.bin -s edid_mode=fallback` |
 | Runtime EDID upload (`HID 0xA0 0x05`, `action = 1`) | Uploads a validated 128 B or 256 B EDID into `0xF900` + `0x2000`, sets `edid_runtime_override = 1` (`0x1F39[7]`), and pulses HPD. Bypasses `auto` DDC and `fallback_edid` on all 4 chips until `ms213xtool edid restore` (`action = 0`) or replug | `ms213xtool edid write <file.edid \| --preset NAME>` (or bake into flash via `ms213xtool image patch --edid` / `--edid-preset`) |
 
+## VSIF Validation and Dolby Vision / LLDV Telemetry
+
+The DWC packet decoder captures Vendor-Specific InfoFrames (`0x81`) into `RX_PKT_VSI_ST0` (`0xE3E0`, OUI + checksum `PB0`), `RX_PKT_VSI_ST1` (`0xE3E4`, payload length `vlen`), and `RX_PKT_VSI0..5` (`0xE368..0xE37C`, `PB4..PB27`), raising `RX_IRQ_PKT_VSI_RCV` (`0xEF80[15]`) and `RX_IRQ_PKT_VSI_CHG` (`0xEF80[27]`).
+
+- **Stale hardware latch & validation**: Like DRM registers, `0xE3E0..0xE37C` stay latched until unplug after a source switches back to SDR/HDR10. Firmware reads VSIF only on `0xEF80[15]` or `0xEF80[27]`, verifies `3 <= vlen <= 27`, non-zero OUI, and CTA-861 checksum `(0x81 + 0x01 + vlen + PB0 + sum(PB1..PB[vlen])) & 0xFF == 0`, and expires stale VSIF/Dolby state after 50 ticks (500 ms) without a fresh VSI IRQ (accelerated to 150 ms on an AVI change without VSIF). On TX chips, `TX_VSIF_PASSTHROUGH` clears `0xFB0F[0]` once the active VSIF expires or signal is lost.
+- **Dolby Vision / LLDV telemetry (`0x1F57[7:4]`)**: When a valid Dolby OUI (`0x00D046`) VSIF is received (`PB4[1] = DV_Active`, `PB4[0] = Low_Latency`), firmware publishes state in the upper nibble of `"T2"` `cfg_bits` (`0x1F57`): bit `7` (`0x80`) = DV telemetry capable, bit `4` (`0x10`) = DV active (gated on active signal), bit `5` (`0x20`) = Low-Latency Dolby Vision (LLDV), and bit `6` (`0x40`) = reserved (`0`). Older `"T2" v1` snapshots with bit `7 == 0` decode with DV disabled.
+
 ## HDMI TX Loop-Out (MS2131 / MS2131S)
 
 MS2131 and MS2131S include a loop-out HDMI transmitter (`0xFB02..0xFDFF`) made of a color-space converter, an InfoFrame shell, and a serial-master TX PHY.

@@ -1733,9 +1733,10 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             }),
             1_000_000,
         ),
-        HostStep::poke_xram_slice(0xE3E0, 0x0000_0C03u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xE3E0, 0x2A00_0C03u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xE3E4, 0x0000_0005u32.to_le_bytes().to_vec()),
         HostStep::poke_xram_slice(0xE368, 0x0000_0040u32.to_le_bytes().to_vec()),
-        HostStep::poke_xram_slice(0xEF80, 0x0800_0000u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xEF80, 0x0800_8000u32.to_le_bytes().to_vec()),
         HostStep::hdmi_wait_cond(
             "vsif_3d_0",
             WaitCond::new(|_c, m| {
@@ -1745,8 +1746,10 @@ fn check9_10_11_12_hdmi_tx_and_hotplug(
             }),
             1_000_000,
         ),
+        HostStep::poke_xram_slice(0xE3E0, 0xA900_0C03u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xE3E4, 0x0000_0006u32.to_le_bytes().to_vec()),
         HostStep::poke_xram_slice(0xE368, 0x0080_0040u32.to_le_bytes().to_vec()),
-        HostStep::poke_xram_slice(0xEF80, 0x0800_0000u32.to_le_bytes().to_vec()),
+        HostStep::poke_xram_slice(0xEF80, 0x0800_8000u32.to_le_bytes().to_vec()),
         HostStep::hdmi_wait_cond(
             "vsif_3d_8",
             WaitCond::new(|_c, m| {

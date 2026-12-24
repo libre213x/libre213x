@@ -92,6 +92,8 @@ pub struct WatchEvent {
     pub hdr_eotf: &'static str,
     pub hdr_max_cll: Option<u16>,
     pub hdr_max_fall: Option<u16>,
+    pub dv_active: bool,
+    pub dv_low_latency: bool,
     pub audio_rate_hz: Option<u32>,
     pub audio_channels: Option<u8>,
     pub telemetry: TelemetrySnapshot,
@@ -115,6 +117,8 @@ impl WatchEvent {
         } else {
             None
         };
+        let dv_active = tm.signal_present && ext.is_some_and(|e| e.dv_capable && e.dv_active);
+        let dv_low_latency = dv_active && ext.is_some_and(|e| e.dv_low_latency);
         Self {
             event,
             timestamp_ms,
@@ -139,6 +143,8 @@ impl WatchEvent {
             hdr_eotf: tm.hdr_eotf_name(),
             hdr_max_cll,
             hdr_max_fall,
+            dv_active,
+            dv_low_latency,
             audio_rate_hz: iec958_fs_hz(tm.iec958_fs_code),
             audio_channels: ext.and_then(|e| e.aif_channels),
             telemetry: *snap,
@@ -221,12 +227,23 @@ fn color_changed(prev: &TelemetryMirror, cur: &TelemetryMirror) -> bool {
         || prev.vic != cur.vic
 }
 
+fn snap_dv_state(s: &TelemetrySnapshot) -> (bool, bool) {
+    if !s.mirror.signal_present {
+        return (false, false);
+    }
+    match s.ext {
+        Some(e) if e.dv_capable && e.dv_active => (true, e.dv_low_latency),
+        _ => (false, false),
+    }
+}
+
 fn hdr_changed(prev: &TelemetrySnapshot, cur: &TelemetrySnapshot) -> bool {
     prev.mirror.hdr_valid != cur.mirror.hdr_valid
         || prev.mirror.hdr_eotf != cur.mirror.hdr_eotf
         || prev.ext.map(|e| e.hdr_metadata_id) != cur.ext.map(|e| e.hdr_metadata_id)
         || prev.ext.map(|e| e.hdr_max_cll) != cur.ext.map(|e| e.hdr_max_cll)
         || prev.ext.map(|e| e.hdr_max_fall) != cur.ext.map(|e| e.hdr_max_fall)
+        || snap_dv_state(prev) != snap_dv_state(cur)
 }
 
 fn audio_rate_changed(prev: &TelemetrySnapshot, cur: &TelemetrySnapshot) -> bool {
@@ -282,6 +299,8 @@ pub fn exec_env_vars(ev: &WatchEvent) -> Vec<(&'static str, String)> {
         ("MS213X_QUANTIZATION", ev.quantization.to_string()),
         ("MS213X_HDR_VALID", bool_str(ev.hdr_valid)),
         ("MS213X_HDR_EOTF", ev.hdr_eotf.to_string()),
+        ("MS213X_DV", bool_str(ev.dv_active)),
+        ("MS213X_LLDV", bool_str(ev.dv_low_latency)),
         (
             "MS213X_AUDIO_RATE_HZ",
             ev.audio_rate_hz.map_or_else(String::new, |r| r.to_string()),
@@ -359,6 +378,17 @@ pub fn format_watch_event_human(ev: &WatchEvent) -> String {
             }
         } else {
             let _ = write!(out, " hdr=none");
+        }
+        if ev.dv_active {
+            let _ = write!(
+                out,
+                " dv={}",
+                if ev.dv_low_latency {
+                    "lldv"
+                } else {
+                    "standard"
+                }
+            );
         }
         let rate = ev
             .audio_rate_hz
@@ -560,6 +590,9 @@ mod tests {
             cfg_sharpness: false,
             cfg_edid_fallback: false,
             cfg_deinterlace_bypass: false,
+            dv_capable: true,
+            dv_active: false,
+            dv_low_latency: false,
         }
     }
 
@@ -651,7 +684,10 @@ mod tests {
             t2[23] = u8::from(ext.cfg_nosig_hold)
                 | (u8::from(ext.cfg_sharpness) << 1)
                 | (u8::from(ext.cfg_edid_fallback) << 2)
-                | (u8::from(ext.cfg_deinterlace_bypass) << 3);
+                | (u8::from(ext.cfg_deinterlace_bypass) << 3)
+                | (u8::from(ext.dv_active) << 4)
+                | (u8::from(ext.dv_low_latency) << 5)
+                | (u8::from(ext.dv_capable) << 7);
             t2[24..27].copy_from_slice(&ext.acr_n.to_le_bytes()[..3]);
             t2[27..30].copy_from_slice(&ext.acr_cts.to_le_bytes()[..3]);
             t2[30..32].copy_from_slice(&ext.clk_chg_cnt.to_le_bytes());
@@ -794,6 +830,34 @@ mod tests {
             vec![WatchEventKind::HdrChange]
         );
 
+        let mut dv_std = base_locked;
+        dv_std.ext.as_mut().unwrap().dv_active = true;
+        assert_eq!(
+            classify_events(&base_locked, &dv_std),
+            vec![WatchEventKind::HdrChange]
+        );
+
+        let mut dv_lldv = dv_std;
+        dv_lldv.ext.as_mut().unwrap().dv_low_latency = true;
+        assert_eq!(
+            classify_events(&dv_std, &dv_lldv),
+            vec![WatchEventKind::HdrChange]
+        );
+
+        assert_eq!(
+            classify_events(&dv_lldv, &base_locked),
+            vec![WatchEventKind::HdrChange]
+        );
+
+        // No-signal snapshots with stray DV bits do not trigger HdrChange
+        let mut nosig_dv = nosig_a;
+        nosig_dv.ext.as_mut().unwrap().dv_active = true;
+        nosig_dv.ext.as_mut().unwrap().dv_low_latency = true;
+        assert!(classify_events(&nosig_a, &nosig_dv).is_empty());
+        let ev_nosig_dv = WatchEvent::from_snapshot(WatchEventKind::Snapshot, 1000, &nosig_dv);
+        assert!(!ev_nosig_dv.dv_active);
+        assert!(!ev_nosig_dv.dv_low_latency);
+
         let mut audio_chg = base_locked;
         audio_chg.mirror.iec958_fs_code = IEC958_FS_96000;
         assert_eq!(
@@ -899,12 +963,14 @@ mod tests {
         assert_eq!(val["hdr_eotf"], "pq_hdr10");
         assert_eq!(val["hdr_max_cll"], 1000);
         assert_eq!(val["hdr_max_fall"], 400);
+        assert_eq!(val["dv_active"], false);
+        assert_eq!(val["dv_low_latency"], false);
         assert_eq!(val["audio_rate_hz"], 48_000);
         assert_eq!(val["audio_channels"], 6);
         assert_eq!(val["telemetry"]["in_hactive"], 1920);
 
         let env_map: BTreeMap<&'static str, String> = exec_env_vars(&ev).into_iter().collect();
-        assert_eq!(env_map.len(), 19);
+        assert_eq!(env_map.len(), 21);
         assert_eq!(env_map["MS213X_EVENT"], "hdr_change");
         assert_eq!(env_map["MS213X_SIGNAL"], "1");
         assert_eq!(env_map["MS213X_HDMI"], "1");
@@ -922,8 +988,33 @@ mod tests {
         assert_eq!(env_map["MS213X_QUANTIZATION"], "Full");
         assert_eq!(env_map["MS213X_HDR_VALID"], "1");
         assert_eq!(env_map["MS213X_HDR_EOTF"], "pq_hdr10");
+        assert_eq!(env_map["MS213X_DV"], "0");
+        assert_eq!(env_map["MS213X_LLDV"], "0");
         assert_eq!(env_map["MS213X_AUDIO_RATE_HZ"], "48000");
         assert_eq!(env_map["MS213X_AUDIO_CHANNELS"], "6");
+
+        // Standard DV and LLDV JSON, env vars, and human-readable formatting
+        let mut snap_dv = snap;
+        snap_dv.ext.as_mut().unwrap().dv_active = true;
+        let ev_std =
+            WatchEvent::from_snapshot(WatchEventKind::HdrChange, 1_700_000_000_200, &snap_dv);
+        assert!(ev_std.dv_active);
+        assert!(!ev_std.dv_low_latency);
+        assert!(format_watch_event_human(&ev_std).contains(" dv=standard "));
+        let dv_env: BTreeMap<&'static str, String> = exec_env_vars(&ev_std).into_iter().collect();
+        assert_eq!(dv_env["MS213X_DV"], "1");
+        assert_eq!(dv_env["MS213X_LLDV"], "0");
+
+        snap_dv.ext.as_mut().unwrap().dv_low_latency = true;
+        let ev_lldv =
+            WatchEvent::from_snapshot(WatchEventKind::HdrChange, 1_700_000_000_300, &snap_dv);
+        assert!(ev_lldv.dv_active);
+        assert!(ev_lldv.dv_low_latency);
+        assert!(format_watch_event_human(&ev_lldv).contains(" dv=lldv "));
+        let lldv_env: BTreeMap<&'static str, String> =
+            exec_env_vars(&ev_lldv).into_iter().collect();
+        assert_eq!(lldv_env["MS213X_DV"], "1");
+        assert_eq!(lldv_env["MS213X_LLDV"], "1");
 
         // None audio fields serialize as empty strings in env vars.
         let mut no_aud = sample_snap(false);

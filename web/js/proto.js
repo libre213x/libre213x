@@ -2022,6 +2022,9 @@ export function decodeTelemetryExt(buf) {
   const aviExt = buf[0x05];
   const hdrAif = buf[0x16];
   const cfgBits = buf[0x17];
+  const dvCapable = (cfgBits & 0x80) !== 0;
+  const dvActive = dvCapable && (cfgBits & 0x10) !== 0;
+  const dvLowLatency = dvActive && (cfgBits & 0x20) !== 0;
   const cc = (hdrAif >> 4) & 0x07;
   const aifChannels = cc === 0 ? null : cc + 1;
   const acrActive = (hdrAif & 0x80) !== 0;
@@ -2066,6 +2069,9 @@ export function decodeTelemetryExt(buf) {
     cfgSharpness: (cfgBits & 0x02) !== 0,
     cfgEdidFallback: (cfgBits & 0x04) !== 0,
     cfgDeinterlaceBypass: (cfgBits & 0x08) !== 0,
+    dvCapable,
+    dvActive,
+    dvLowLatency,
     clkChgCnt: u16le(0x1E),
   };
 }

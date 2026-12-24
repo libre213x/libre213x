@@ -104,7 +104,10 @@ fn encode_snapshot_bytes(snap: &TelemetrySnapshot) -> [u8; 64] {
         t2[23] = u8::from(ext.cfg_nosig_hold)
             | (u8::from(ext.cfg_sharpness) << 1)
             | (u8::from(ext.cfg_edid_fallback) << 2)
-            | (u8::from(ext.cfg_deinterlace_bypass) << 3);
+            | (u8::from(ext.cfg_deinterlace_bypass) << 3)
+            | (u8::from(ext.dv_active) << 4)
+            | (u8::from(ext.dv_low_latency) << 5)
+            | (u8::from(ext.dv_capable) << 7);
         t2[24..27].copy_from_slice(&ext.acr_n.to_le_bytes()[..3]);
         t2[27..30].copy_from_slice(&ext.acr_cts.to_le_bytes()[..3]);
         t2[30..32].copy_from_slice(&ext.clk_chg_cnt.to_le_bytes());
@@ -178,6 +181,9 @@ fn base_snapshot(signal_present: bool) -> TelemetrySnapshot {
             cfg_sharpness: false,
             cfg_edid_fallback: false,
             cfg_deinterlace_bypass: false,
+            dv_capable: true,
+            dv_active: false,
+            dv_low_latency: false,
         }),
     }
 }
@@ -301,7 +307,11 @@ fn mock_transport_sequence_reads_readonly_snapshots_and_rejects_v1_and_stock() {
     f3.mirror.seq = 4;
     f3.mirror.iec958_fs_code = IEC958_FS_96000;
     f3.ext.as_mut().unwrap().aif_channels = Some(6);
-    let f4 = base_snapshot(false);
+    let mut f4 = f3;
+    f4.mirror.seq = 5;
+    f4.ext.as_mut().unwrap().dv_active = true;
+    f4.ext.as_mut().unwrap().dv_low_latency = true;
+    let f5 = base_snapshot(false);
 
     let tr = SequenceMockTransport::new(
         inner,
@@ -311,6 +321,7 @@ fn mock_transport_sequence_reads_readonly_snapshots_and_rejects_v1_and_stock() {
             encode_snapshot_bytes(&f2),
             encode_snapshot_bytes(&f3),
             encode_snapshot_bytes(&f4),
+            encode_snapshot_bytes(&f5),
         ],
     );
     let mut dev = Device::probe(tr).unwrap();
@@ -328,7 +339,13 @@ fn mock_transport_sequence_reads_readonly_snapshots_and_rejects_v1_and_stock() {
     assert_eq!(s3.mirror.iec958_fs_code, IEC958_FS_96000);
     assert_eq!(s3.ext.unwrap().aif_channels, Some(6));
     let s4 = dev.read_telemetry_snapshot().unwrap();
-    assert!(!s4.mirror.signal_present);
+    let s4_ext = s4.ext.unwrap();
+    assert!(s4_ext.dv_capable);
+    assert!(s4_ext.dv_active);
+    assert!(s4_ext.dv_low_latency);
+    assert_eq!(s4_ext.dv_mode_name(), Some("lldv"));
+    let s5 = dev.read_telemetry_snapshot().unwrap();
+    assert!(!s5.mirror.signal_present);
 
     for rep in dev.transport().inner.tx_log() {
         let op = rep[1];
