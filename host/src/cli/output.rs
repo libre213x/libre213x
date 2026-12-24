@@ -2555,72 +2555,46 @@ mod tests {
     #[test]
     fn format_telemetry_snapshot_and_live_status_render_dolby_vision_gated_on_signal() {
         use ms213xtool::proto::hdmi::MD_STS_SYNC_VALID;
-        use ms213xtool::proto::regs::{
-            RX_TIM_HACT_BLK, RX_TIM_HACT_RAW, RX_TIM_HFP_RAW, RX_TIM_HFP_SYNC, RX_TIM_HTOT,
-            RX_TIM_STS, RX_TIM_VACT, RX_TIM_VACT_BLK, RX_TIM_VTOT, TELEMETRY_EXT_MAGIC,
-            TELEMETRY_EXT_VER, TELEMETRY_MAGIC, TELEMETRY_VER, XRAM_TELEMETRY_BASE,
-            XRAM_TELEMETRY_EXT_BASE,
-        };
-
-        let make_mock = |locked: bool, sig_present: bool, cfg_bits: u8| -> MockTransport {
+        use ms213xtool::proto::regs::*;
+        for (locked, sig, bits, exp) in [
+            (true, true, 0x90u8, Some("Dolby Vision: standard\n")),
+            (true, true, 0xB0, Some("Dolby Vision: lldv\n")),
+            (true, true, 0x30, None),
+            (true, false, 0xB0, None),
+            (false, true, 0xB0, None),
+        ] {
             let mut mock = MockTransport::for_model(ChipModel::Ms2131s);
-            let put_u32 = |x: &mut [u8], addr: u16, val: u32| {
-                let off = usize::from(addr);
-                x[off..off + 4].copy_from_slice(&val.to_le_bytes());
-            };
             let x = mock.xdata_mut();
             if locked {
-                put_u32(x, RX_TIM_STS, MD_STS_SYNC_VALID);
-                put_u32(x, RX_TIM_HTOT, 2200u32 << 16);
-                put_u32(x, RX_TIM_HACT_RAW, (280u32 << 16) | 1920);
-                put_u32(x, RX_TIM_HACT_BLK, (280u32 << 16) | 1920);
-                put_u32(x, RX_TIM_HFP_RAW, (44u32 << 16) | 88);
-                put_u32(x, RX_TIM_HFP_SYNC, (44u32 << 16) | 88);
-                put_u32(x, RX_TIM_VACT_BLK, (45u32 << 16) | 1080);
-                put_u32(x, RX_TIM_VACT, 1080);
-                put_u32(x, RX_TIM_VTOT, 1125);
+                for (a, v) in [(RX_TIM_STS, MD_STS_SYNC_VALID), (RX_TIM_VTOT, 1125)] {
+                    x[usize::from(a)..usize::from(a) + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                x[usize::from(RX_TIM_VACT)..usize::from(RX_TIM_VACT) + 4]
+                    .copy_from_slice(&1080u32.to_le_bytes());
+                x[usize::from(RX_TIM_HACT_BLK)..usize::from(RX_TIM_HACT_BLK) + 4]
+                    .copy_from_slice(&((280u32 << 16) | 1920).to_le_bytes());
             }
-            let tm = usize::from(XRAM_TELEMETRY_BASE);
+            let (tm, t2) = (
+                usize::from(XRAM_TELEMETRY_BASE),
+                usize::from(XRAM_TELEMETRY_EXT_BASE),
+            );
             x[tm..tm + 2].copy_from_slice(&TELEMETRY_MAGIC);
             x[tm + 2] = TELEMETRY_VER;
-            x[tm + 4] = if sig_present { 0x03 } else { 0x00 };
-            let t2 = usize::from(XRAM_TELEMETRY_EXT_BASE);
+            x[tm + 4] = u8::from(sig) * 0x03;
             x[t2..t2 + 2].copy_from_slice(&TELEMETRY_EXT_MAGIC);
             x[t2 + 2] = TELEMETRY_EXT_VER;
-            x[t2 + 23] = cfg_bits;
-            mock
-        };
-
-        // Standard DV (0x90) when locked + signal_present
-        let mut dev_std = Device::probe(make_mock(true, true, 0x90)).unwrap();
-        let snap_std = dev_std.read_telemetry_snapshot().unwrap();
-        assert!(format_telemetry_snapshot(&snap_std).contains("Dolby Vision: standard\n"));
-        let st_std = dev_std.read_status().unwrap();
-        assert!(format_live_status(&st_std).contains("Dolby Vision: standard\n"));
-
-        // LLDV (0xB0) when locked + signal_present
-        let mut dev_lldv = Device::probe(make_mock(true, true, 0xB0)).unwrap();
-        let snap_lldv = dev_lldv.read_telemetry_snapshot().unwrap();
-        assert!(format_telemetry_snapshot(&snap_lldv).contains("Dolby Vision: lldv\n"));
-        let st_lldv = dev_lldv.read_status().unwrap();
-        assert!(format_live_status(&st_lldv).contains("Dolby Vision: lldv\n"));
-
-        // Legacy T2 without bit 7 (0x30) -> suppressed
-        let mut dev_legacy = Device::probe(make_mock(true, true, 0x30)).unwrap();
-        let snap_legacy = dev_legacy.read_telemetry_snapshot().unwrap();
-        assert!(!format_telemetry_snapshot(&snap_legacy).contains("Dolby Vision:"));
-        let st_legacy = dev_legacy.read_status().unwrap();
-        assert!(!format_live_status(&st_legacy).contains("Dolby Vision:"));
-
-        // Unlocked or !signal_present -> suppressed even if 0x1F57 has DV bits set
-        let mut dev_nosig = Device::probe(make_mock(true, false, 0xB0)).unwrap();
-        let snap_nosig = dev_nosig.read_telemetry_snapshot().unwrap();
-        assert!(!format_telemetry_snapshot(&snap_nosig).contains("Dolby Vision:"));
-        let st_nosig = dev_nosig.read_status().unwrap();
-        assert!(!format_live_status(&st_nosig).contains("Dolby Vision:"));
-
-        let mut dev_unlocked = Device::probe(make_mock(false, true, 0xB0)).unwrap();
-        let st_unlocked = dev_unlocked.read_status().unwrap();
-        assert!(!format_live_status(&st_unlocked).contains("Dolby Vision:"));
+            x[t2 + 23] = bits;
+            let mut dev = Device::probe(mock).unwrap();
+            let snap_txt = format_telemetry_snapshot(&dev.read_telemetry_snapshot().unwrap());
+            let live_txt = format_live_status(&dev.read_status().unwrap());
+            assert_eq!(live_txt.contains("Dolby Vision:"), exp.is_some());
+            assert_eq!(
+                snap_txt.contains("Dolby Vision:"),
+                sig && (bits & 0x90) == 0x90
+            );
+            if let Some(line) = exp {
+                assert!(snap_txt.contains(line) && live_txt.contains(line));
+            }
+        }
     }
 }

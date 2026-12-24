@@ -832,31 +832,23 @@ mod tests {
 
         let mut dv_std = base_locked;
         dv_std.ext.as_mut().unwrap().dv_active = true;
-        assert_eq!(
-            classify_events(&base_locked, &dv_std),
-            vec![WatchEventKind::HdrChange]
-        );
-
         let mut dv_lldv = dv_std;
         dv_lldv.ext.as_mut().unwrap().dv_low_latency = true;
-        assert_eq!(
-            classify_events(&dv_std, &dv_lldv),
-            vec![WatchEventKind::HdrChange]
-        );
+        for (a, b) in [
+            (&base_locked, &dv_std),
+            (&dv_std, &dv_lldv),
+            (&dv_lldv, &base_locked),
+        ] {
+            assert_eq!(classify_events(a, b), vec![WatchEventKind::HdrChange]);
+        }
 
-        assert_eq!(
-            classify_events(&dv_lldv, &base_locked),
-            vec![WatchEventKind::HdrChange]
-        );
-
-        // No-signal snapshots with stray DV bits do not trigger HdrChange
+        // No-signal snapshots with stray DV bits do not trigger HdrChange.
         let mut nosig_dv = nosig_a;
         nosig_dv.ext.as_mut().unwrap().dv_active = true;
         nosig_dv.ext.as_mut().unwrap().dv_low_latency = true;
         assert!(classify_events(&nosig_a, &nosig_dv).is_empty());
-        let ev_nosig_dv = WatchEvent::from_snapshot(WatchEventKind::Snapshot, 1000, &nosig_dv);
-        assert!(!ev_nosig_dv.dv_active);
-        assert!(!ev_nosig_dv.dv_low_latency);
+        let ev_nosig = WatchEvent::from_snapshot(WatchEventKind::Snapshot, 1000, &nosig_dv);
+        assert!(!ev_nosig.dv_active && !ev_nosig.dv_low_latency);
 
         let mut audio_chg = base_locked;
         audio_chg.mirror.iec958_fs_code = IEC958_FS_96000;
@@ -994,27 +986,19 @@ mod tests {
         assert_eq!(env_map["MS213X_AUDIO_CHANNELS"], "6");
 
         // Standard DV and LLDV JSON, env vars, and human-readable formatting
-        let mut snap_dv = snap;
-        snap_dv.ext.as_mut().unwrap().dv_active = true;
-        let ev_std =
-            WatchEvent::from_snapshot(WatchEventKind::HdrChange, 1_700_000_000_200, &snap_dv);
-        assert!(ev_std.dv_active);
-        assert!(!ev_std.dv_low_latency);
-        assert!(format_watch_event_human(&ev_std).contains(" dv=standard "));
-        let dv_env: BTreeMap<&'static str, String> = exec_env_vars(&ev_std).into_iter().collect();
-        assert_eq!(dv_env["MS213X_DV"], "1");
-        assert_eq!(dv_env["MS213X_LLDV"], "0");
-
-        snap_dv.ext.as_mut().unwrap().dv_low_latency = true;
-        let ev_lldv =
-            WatchEvent::from_snapshot(WatchEventKind::HdrChange, 1_700_000_000_300, &snap_dv);
-        assert!(ev_lldv.dv_active);
-        assert!(ev_lldv.dv_low_latency);
-        assert!(format_watch_event_human(&ev_lldv).contains(" dv=lldv "));
-        let lldv_env: BTreeMap<&'static str, String> =
-            exec_env_vars(&ev_lldv).into_iter().collect();
-        assert_eq!(lldv_env["MS213X_DV"], "1");
-        assert_eq!(lldv_env["MS213X_LLDV"], "1");
+        for (ll, tag, exp_ll) in [(false, "standard", "0"), (true, "lldv", "1")] {
+            let mut s = snap;
+            s.ext.as_mut().unwrap().dv_active = true;
+            s.ext.as_mut().unwrap().dv_low_latency = ll;
+            let ev_dv = WatchEvent::from_snapshot(WatchEventKind::HdrChange, 1_700_000_000_200, &s);
+            assert!(ev_dv.dv_active && ev_dv.dv_low_latency == ll);
+            assert!(format_watch_event_human(&ev_dv).contains(&format!(" dv={tag} ")));
+            let m: BTreeMap<&'static str, String> = exec_env_vars(&ev_dv).into_iter().collect();
+            assert_eq!(
+                (m["MS213X_DV"].as_str(), m["MS213X_LLDV"].as_str()),
+                ("1", exp_ll)
+            );
+        }
 
         // None audio fields serialize as empty strings in env vars.
         let mut no_aud = sample_snap(false);

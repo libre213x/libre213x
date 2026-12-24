@@ -1359,22 +1359,17 @@ test('image: validates V2, V3a, V3b+OSD, byte 0x0B hsum16, V3 mirror, MSCF CRC, 
   assert.equal(v3Rep.osdSlots.length, 1);
 
   // V3 16-byte ASCII serial + 8-byte ASCII fallback + invalid/short rejection
-  const v3Ascii16Dump = v3Dump.slice();
-  const ascii16 = new TextEncoder().encode('2026122100004321');
-  v3Ascii16Dump.set(ascii16, FLASH_SERIAL_OFFSET_V3);
-  const v3Ascii16Rep = await parseImage(v3Ascii16Dump);
-  assert.equal(v3Ascii16Rep.flashSerial.offset, FLASH_SERIAL_OFFSET_V3);
-  assert.equal(v3Ascii16Rep.flashSerial.serial, '2026122100004321');
-
-  const v3Ascii8Dump = v3Dump.slice();
-  v3Ascii8Dump.fill(0xFF, FLASH_SERIAL_OFFSET_V3, FLASH_SERIAL_OFFSET_V3 + 16);
-  v3Ascii8Dump.set(new TextEncoder().encode('20261221'), FLASH_SERIAL_OFFSET_V3);
-  const v3Ascii8Rep = await parseImage(v3Ascii8Dump);
-  assert.equal(v3Ascii8Rep.flashSerial.serial, '20261221');
-
-  const v3BadSerialDump = v3Dump.slice();
-  v3BadSerialDump[FLASH_SERIAL_OFFSET_V3 + 10] = 0x41; // non-digit 'A'
-  assert.equal((await parseImage(v3BadSerialDump)).flashSerial, null);
+  for (const [patchFn, exp] of [
+    [(d) => d.set(new TextEncoder().encode('2026122100004321'), FLASH_SERIAL_OFFSET_V3), '2026122100004321'],
+    [(d) => { d.fill(0xFF, FLASH_SERIAL_OFFSET_V3, FLASH_SERIAL_OFFSET_V3 + 16); d.set(new TextEncoder().encode('20261221'), FLASH_SERIAL_OFFSET_V3); }, '20261221'],
+    [(d) => { d[FLASH_SERIAL_OFFSET_V3 + 10] = 0x41; }, null],
+  ]) {
+    const dump = v3Dump.slice();
+    patchFn(dump);
+    const rep = await parseImage(dump);
+    assert.equal(rep.flashSerial ? rep.flashSerial.serial : null, exp);
+    if (exp) assert.equal(rep.flashSerial.offset, FLASH_SERIAL_OFFSET_V3);
+  }
   assert.equal((await parseImage(v3aImg)).flashSerial, null);
 });
 
@@ -1669,14 +1664,10 @@ test('flasher: V2 MS2130 Report 0 backup + recovery 0x34 4B flash preserves 0x00
 test('flasher: V2 64563B (codeLen=0xFBFF) read-modify-preserves 0x00FC40 serial and tail across sector 0xF000 erase', async () => {
   const v2Caps = CAP_UVC_XU | CAP_FLASH_SAVE | CAP_ASPECT_MODE;
   const fullV2 = buildSyntheticImage({
-    v3: false,
-    codeLen: 0xFBFF, // 64,563 B -> erases 16 sectors (0x00000..0x10000)
-    mscf: buildMscfBlob({ targetId: TARGET_MS2130, capFlags: v2Caps }),
+    v3: false, codeLen: 0xFBFF, mscf: buildMscfBlob({ targetId: TARGET_MS2130, capFlags: v2Caps }),
   });
   assert.equal(fullV2.length, 0x0FC33);
-  const serial = [9, 1, 4, 5, 3, 3, 9, 4];
-  const sentinelOfs = 0x00FF00;
-  const sentinel = [0xA5, 0x5A, 0x3C];
+  const [serial, sentinelOfs, sentinel] = [[9, 1, 4, 5, 3, 3, 9, 4], 0x00FF00, [0xA5, 0x5A, 0x3C]];
 
   for (const [report3Len, wantMethod] of [
     [4095, FlashWriteMethod.BULK_REPORT3],
@@ -1686,35 +1677,21 @@ test('flasher: V2 64563B (codeLen=0xFBFF) read-modify-preserves 0x00FC40 serial 
     initialFlash.set(serial, FLASH_SERIAL_OFFSET_V2);
     initialFlash.set(sentinel, sentinelOfs);
     initialFlash.set([0x4E, 0x56, 0x01, 0x01], 0x10000);
-
     const recMock = new MockHidDevice({
-      vid: 0x345F,
-      pid: 0x0001,
-      family: ChipFamily.V2,
-      numbered: true,
-      report3Len,
-      flashSize: 256 * 1024,
-      initialFlash,
+      vid: 0x345F, pid: 0x0001, family: ChipFamily.V2, numbered: true, report3Len,
+      flashSize: 256 * 1024, initialFlash,
       openCfg: { targetId: TARGET_MS2130, capFlags: v2Caps, cfgSource: 3 },
       openCfg2: { cap2Flags: CAP2_COLD_RESET },
     });
-    const recDev = await Ms213xDevice.openAndProbe(recMock);
-    const report = await flashImage(recDev, fullV2, {
-      imageName: 'ms2130.bin',
-      backupConfirmed: true,
+    const report = await flashImage(await Ms213xDevice.openAndProbe(recMock), fullV2, {
+      imageName: 'ms2130.bin', backupConfirmed: true,
     });
     assert.equal(report.sectorsErased, 16);
     assert.equal(report.writeMethod, wantMethod);
     assert.equal(report.readbackSha256, await sha256Hex(fullV2));
     assert.deepEqual(Array.from(recMock.flash.subarray(0, fullV2.length)), Array.from(fullV2));
-    assert.deepEqual(
-      Array.from(recMock.flash.subarray(FLASH_SERIAL_OFFSET_V2, FLASH_SERIAL_OFFSET_V2 + 8)),
-      serial
-    );
-    assert.deepEqual(
-      Array.from(recMock.flash.subarray(sentinelOfs, sentinelOfs + sentinel.length)),
-      sentinel
-    );
+    assert.deepEqual(Array.from(recMock.flash.subarray(FLASH_SERIAL_OFFSET_V2, FLASH_SERIAL_OFFSET_V2 + 8)), serial);
+    assert.deepEqual(Array.from(recMock.flash.subarray(sentinelOfs, sentinelOfs + 3)), sentinel);
     assert.deepEqual(Array.from(recMock.flash.subarray(0x10000, 0x10004)), [0x4E, 0x56, 0x01, 0x01]);
   }
 });
@@ -2289,53 +2266,29 @@ test('telemetry: decodes 0x1F20 TM + 0x1F40 T2 XRAM mirrors and rejects stock fi
   assert.equal(snap.ext.lockLossCnt, 2);
   assert.equal(snap.ext.sigLossCnt, 1);
   assert.equal(snap.ext.clkChgCnt, 3);
-  assert.equal(snap.ext.dvCapable, false);
-  assert.equal(snap.ext.dvActive, false);
-  assert.equal(snap.ext.dvLowLatency, false);
-
-  // Legacy 0x1F57 = 0x0F / 0x30 (bit 7 == 0): DV bits ignored for T2 v1 compat
+  // DV/LLDV telemetry decoding & formatting (gated on signalPresent + bit 7)
+  for (const [bits, sig, expCap, expAct, expLl, expDvStr] of [
+    [0x00, true, false, false, false, null],
+    [0x0F, true, false, false, false, null],
+    [0x30, true, false, false, false, null],
+    [0x80, true, true, false, false, null],
+    [0x90, true, true, true, false, 'DV:standard'],
+    [0xB0, true, true, true, true, 'DV:lldv'],
+    [0xB0, false, true, true, true, null],
+  ]) {
+    t2[23] = bits;
+    tm[4] = sig ? (tm[4] | 0x01) : (tm[4] & ~0x01);
+    const s = await dev.readTelemetry();
+    assert.equal(s.ext.dvCapable, expCap);
+    assert.equal(s.ext.dvActive, expAct);
+    assert.equal(s.ext.dvLowLatency, expLl);
+    const line = configFormatTelemetryLine(s);
+    assert.equal(line.includes('DV:'), expDvStr !== null);
+    if (expDvStr) assert.ok(line.includes(expDvStr));
+  }
   t2[23] = 0x0F;
   const legacyExt = decodeTelemetryExt(t2);
-  assert.equal(legacyExt.cfgNosigHold, true);
-  assert.equal(legacyExt.cfgDeinterlaceBypass, true);
-  assert.equal(legacyExt.dvCapable, false);
-  assert.equal(legacyExt.dvActive, false);
-  assert.equal(legacyExt.dvLowLatency, false);
-
-  t2[23] = 0x30;
-  const uncapExt = decodeTelemetryExt(t2);
-  assert.equal(uncapExt.dvCapable, false);
-  assert.equal(uncapExt.dvActive, false);
-  assert.equal(uncapExt.dvLowLatency, false);
-
-  // DV capable, inactive (0x80)
-  t2[23] = 0x80;
-  const capSnap = await dev.readTelemetry();
-  assert.equal(capSnap.ext.dvCapable, true);
-  assert.equal(capSnap.ext.dvActive, false);
-  assert.equal(capSnap.ext.dvLowLatency, false);
-  assert.equal(configFormatTelemetryLine(capSnap).includes('DV:'), false);
-
-  // Standard Dolby Vision (0x90)
-  t2[23] = 0x90;
-  const stdSnap = await dev.readTelemetry();
-  assert.equal(stdSnap.ext.dvCapable, true);
-  assert.equal(stdSnap.ext.dvActive, true);
-  assert.equal(stdSnap.ext.dvLowLatency, false);
-  assert.equal(configFormatTelemetryLine(stdSnap).includes('DV:standard'), true);
-
-  // Low-Latency Dolby Vision (0xB0)
-  t2[23] = 0xB0;
-  const lldvSnap = await dev.readTelemetry();
-  assert.equal(lldvSnap.ext.dvCapable, true);
-  assert.equal(lldvSnap.ext.dvActive, true);
-  assert.equal(lldvSnap.ext.dvLowLatency, true);
-  assert.equal(configFormatTelemetryLine(lldvSnap).includes('DV:lldv'), true);
-
-  // No-signal snapshot suppresses DV: in telemetry line
-  tm[4] &= ~0x01;
-  const nosigSnap = await dev.readTelemetry();
-  assert.equal(configFormatTelemetryLine(nosigSnap).includes('DV:'), false);
+  assert.equal(legacyExt.cfgNosigHold && legacyExt.cfgDeinterlaceBypass, true);
 
   // Stock firmware (zeroed 0x1F20) throws clean error
   const stockMock = new MockHidDevice({ vid: 0x345F, pid: 0x2133, family: ChipFamily.V3, openCfg: null });
@@ -3181,6 +3134,14 @@ function withMockDom(initialValues, fn) {
     scrollHeight: 0,
     options: [],
     children: [],
+    listeners: new Map(),
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    },
+    async dispatch(type, ev = {}) {
+      for (const fn of this.listeners.get(type) || []) await fn(ev);
+    },
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -3574,15 +3535,11 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
     [MACROSILICON_VID, 0x2130, ChipFamily.V2, false, TARGET_MS2130, CAP_FLASH_SAVE],
     [MACROSILICON_VID, 0x2132, ChipFamily.V3, true, TARGET_MS2130S, CAP_FLASH_SAVE | CAP_S_SERIES],
   ]) {
-    const noTxMock = new MockHidDevice({
-      vid,
-      pid,
-      family,
-      numbered,
+    const noTxDev = await Ms213xDevice.openAndProbe(new MockHidDevice({
+      vid, pid, family, numbered,
       openCfg: { targetId, capFlags, fwMajor: 0, fwMinor: 7 },
       openCfg2: { cap2Flags: CAP2_COLD_RESET | CAP2_TX_CTRL, fwPatch: 0 },
-    });
-    const noTxDev = await Ms213xDevice.openAndProbe(noTxMock);
+    }));
     await assert.rejects(() => noTxDev.setTxParam(TxParam.VSIF_MODE, 1), /CAP_HDMI_TX/);
     await noTxDev.close();
   }
@@ -3590,18 +3547,9 @@ test('txCtrl (0xA0 0x0C): atomic blank scopes, cap_pattern, NVS txSaved, guards,
   // V2 MS2131 UI keeps #tx-vsif-mode option 1 (passthrough) enabled
   await withMockDom(
     {
-      'tx-scope': {
-        value: 'both',
-        options: [{ value: 'both' }, { value: 'loopout' }, { value: 'capture' }],
-      },
-      'tx-vsif-mode': {
-        value: '0',
-        options: [{ value: '0', disabled: true }, { value: '1', disabled: true }, { value: '2', disabled: true }],
-      },
-      'mix-monitor': {
-        value: '0',
-        options: [{ value: '0' }, { value: '1' }, { value: '2' }, { value: '3' }],
-      },
+      'tx-scope': { value: 'both', options: [{ value: 'both' }, { value: 'loopout' }, { value: 'capture' }] },
+      'tx-vsif-mode': { value: '0', options: [{ value: '0', disabled: true }, { value: '1', disabled: true }, { value: '2', disabled: true }] },
+      'mix-monitor': { value: '0', options: [{ value: '0' }, { value: '1' }, { value: '2' }, { value: '3' }] },
     },
     async ({ getEl, setNavigator }) => {
       setNavigator({ hid: { requestDevice: async () => [mock31] } });
@@ -4537,184 +4485,99 @@ test('flasher: V3a and V3b preserve 0x018040..0x018FFF serial with SHA-256 verif
   const tailSentinelOfs = 0x018A00;
   const tailSentinel = [0xDE, 0xAD, 0xBE, 0xEF];
   const nvsSentinel = [0x4E, 0x56, 0x02, 0x03];
+  const makeV3Flash = (serial, sentinel = true, nvs = false) => {
+    const f = new Uint8Array(256 * 1024).fill(0xFF);
+    f.set(serial, FLASH_SERIAL_OFFSET_V3);
+    if (sentinel) f.set(tailSentinel, tailSentinelOfs);
+    if (nvs) f.set(nvsSentinel, 0x1D000);
+    return f;
+  };
+  const traceFlashOps = (txLog) => {
+    const writes = [], reads = [];
+    for (let i = 0; i < txLog.length; i++) {
+      const t = txLog[i];
+      if (t.reportId !== 1) continue;
+      if (t.data[0] === OP_BULK_FLASH_ARM) {
+        const ofs = ((t.data[1] << 24) | (t.data[2] << 16) | (t.data[3] << 8) | t.data[4]) >>> 0;
+        (txLog[i + 1]?.reportId === BULK_REPORT_ID ? writes : reads).push({ idx: i, ofs });
+      } else if (t.data[0] === OP_WRITE_FLASH_4 || t.data[0] === OP_WRITE_FLASH_1) {
+        writes.push({ idx: i, ofs: (t.data[1] << 16) | (t.data[2] << 8) | t.data[3] });
+      } else if (t.data[0] === OP_READ_FLASH_BURST && t.data[1] === 0x01) {
+        reads.push({ idx: i, ofs: (t.data[2] << 16) | (t.data[3] << 8) | t.data[4] });
+      }
+    }
+    return { writes, reads };
+  };
 
   // 1. V3a & V3b across both BULK_REPORT3 and WRITE_4B
-  for (const [img, label] of [
-    [v3aImg, 'V3a'],
-    [v3bImg, 'V3b'],
-  ]) {
+  for (const [img, label] of [[v3aImg, 'V3a'], [v3bImg, 'V3b']]) {
     for (const [report3Len, wantMethod] of [
       [4095, FlashWriteMethod.BULK_REPORT3],
       [null, FlashWriteMethod.WRITE_4B],
     ]) {
-      const initialFlash = new Uint8Array(256 * 1024).fill(0xFF);
-      initialFlash.set(serial16, FLASH_SERIAL_OFFSET_V3);
-      initialFlash.set(tailSentinel, tailSentinelOfs);
-      initialFlash.set(nvsSentinel, 0x1D000);
-
       const recMock = new MockHidDevice({
-        vid: MACROSILICON_VID,
-        pid: 0x0001,
-        family: ChipFamily.V3,
-        numbered: true,
-        report3Len,
-        flashSize: 256 * 1024,
-        initialFlash,
+        vid: MACROSILICON_VID, pid: 0x0001, family: ChipFamily.V3, numbered: true,
+        report3Len, flashSize: 256 * 1024, initialFlash: makeV3Flash(serial16, true, true),
         openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
         openCfg2: { cap2Flags: CAP2_COLD_RESET },
       });
       const recDev = await Ms213xDevice.openAndProbe(recMock);
-      const report = await flashImage(recDev, img, {
-        imageName: `${label}.bin`,
-        backupConfirmed: true,
-      });
-      assert.equal(report.writeMethod, wantMethod, `${label} ${wantMethod}`);
+      const report = await flashImage(recDev, img, { imageName: `${label}.bin`, backupConfirmed: true });
+      assert.equal(report.writeMethod, wantMethod);
       assert.equal(report.readbackSha256, await sha256Hex(img));
-      assert.deepEqual(
-        Array.from(recMock.flash.subarray(0, V3_TRAILER_END)),
-        Array.from(img.subarray(0, V3_TRAILER_END)),
-        `${label} code/trailer mismatch`
-      );
-      assert.deepEqual(
-        Array.from(recMock.flash.subarray(FLASH_SERIAL_OFFSET_V3, FLASH_SERIAL_OFFSET_V3 + 16)),
-        Array.from(serial16),
-        `${label} serial not preserved`
-      );
-      assert.deepEqual(
-        Array.from(recMock.flash.subarray(tailSentinelOfs, tailSentinelOfs + 4)),
-        tailSentinel,
-        `${label} sector 0x18 tail sentinel not preserved`
-      );
-      assert.deepEqual(
-        Array.from(recMock.flash.subarray(0x1D000, 0x1D004)),
-        nvsSentinel,
-        `${label} NVS untouched`
-      );
+      assert.deepEqual(Array.from(recMock.flash.subarray(0, V3_TRAILER_END)), Array.from(img.subarray(0, V3_TRAILER_END)));
+      assert.deepEqual(Array.from(recMock.flash.subarray(FLASH_SERIAL_OFFSET_V3, FLASH_SERIAL_OFFSET_V3 + 16)), Array.from(serial16));
+      assert.deepEqual(Array.from(recMock.flash.subarray(tailSentinelOfs, tailSentinelOfs + 4)), tailSentinel);
+      assert.deepEqual(Array.from(recMock.flash.subarray(0x1D000, 0x1D004)), nvsSentinel);
       if (img === v3bImg) {
-        assert.deepEqual(
-          Array.from(recMock.flash.subarray(OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END)),
-          Array.from(img.subarray(OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END)),
-          'V3b OSD slot 0 mismatch'
-        );
+        assert.deepEqual(Array.from(recMock.flash.subarray(OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END)), Array.from(img.subarray(OSD_SLOT0_OFFSET, OSD_SLOT0_PADDED_END)));
       }
-
-      // Verify SHA-256 full-image readback happened BEFORE restoring 0x018040..0x018FFF
-      const writeOffsets = [];
-      const readOffsets = [];
-      for (let i = 0; i < recMock.txLog.length; i++) {
-        const t = recMock.txLog[i];
-        if (t.reportId !== 1) continue;
-        if (t.data[0] === OP_BULK_FLASH_ARM) {
-          const ofs = ((t.data[1] << 24) | (t.data[2] << 16) | (t.data[3] << 8) | t.data[4]) >>> 0;
-          const next = recMock.txLog[i + 1];
-          if (next && next.reportId === BULK_REPORT_ID) {
-            writeOffsets.push({ idx: i, ofs });
-          } else {
-            readOffsets.push({ idx: i, ofs });
-          }
-        } else if (t.data[0] === OP_WRITE_FLASH_4 || t.data[0] === OP_WRITE_FLASH_1) {
-          const ofs = (t.data[1] << 16) | (t.data[2] << 8) | t.data[3];
-          writeOffsets.push({ idx: i, ofs });
-        } else if (t.data[0] === OP_READ_FLASH_BURST && t.data[1] === 0x01) {
-          const ofs = (t.data[2] << 16) | (t.data[3] << 8) | t.data[4];
-          readOffsets.push({ idx: i, ofs });
-        }
-      }
-      const tailWrite = writeOffsets.findLast((w) => w.ofs === FLASH_SERIAL_OFFSET_V3);
-      assert.ok(tailWrite, `${label} ${wantMethod} must write restored V3 tail`);
-      const mainReads = readOffsets.filter((r) => r.idx < tailWrite.idx && r.ofs < FLASH_SERIAL_OFFSET_V3);
-      assert.ok(mainReads.length > 0, `${label} SHA-256 readback must precede V3 tail restore`);
-      const lastMainRead = readOffsets.filter((r) => r.idx < tailWrite.idx).at(-1);
-      assert.ok(lastMainRead && tailWrite.idx > lastMainRead.idx, `${label} SHA-256 readback must precede V3 tail restore`);
-      const tailVerifyRead = readOffsets.find((r) => r.idx > tailWrite.idx && r.ofs === FLASH_SERIAL_OFFSET_V3);
-      assert.ok(tailVerifyRead, `${label} ${wantMethod} must readback-verify V3 tail after restore`);
+      const { writes, reads } = traceFlashOps(recMock.txLog);
+      const tailWrite = writes.findLast((w) => w.ofs === FLASH_SERIAL_OFFSET_V3);
+      const lastMainRead = reads.filter((r) => r.idx < tailWrite?.idx).at(-1);
+      assert.ok(tailWrite && lastMainRead && reads.some((r) => r.idx < tailWrite.idx && r.ofs < FLASH_SERIAL_OFFSET_V3));
+      assert.ok(reads.some((r) => r.idx > tailWrite.idx && r.ofs === FLASH_SERIAL_OFFSET_V3));
     }
   }
 
-  // 2. V3b SHA-256 mismatch aborts BEFORE restoring 0x018040..0x018FFF
-  const badShaFlash = new Uint8Array(256 * 1024).fill(0xFF);
-  badShaFlash.set(serial16, FLASH_SERIAL_OFFSET_V3);
-  const badShaMock = new MockHidDevice({
-    vid: MACROSILICON_VID,
-    pid: 0x0001,
-    family: ChipFamily.V3,
-    flashSize: 256 * 1024,
-    initialFlash: badShaFlash,
-    corruptReadbackOffset: 0x0200,
-    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
-  });
-  const badShaDev = await Ms213xDevice.openAndProbe(badShaMock);
-  await assert.rejects(
-    () => flashImage(badShaDev, v3bImg, { backupConfirmed: true }),
-    (err) => err.code === 'READBACK_MISMATCH'
-  );
-  assert.ok(
-    badShaMock.flash.subarray(FLASH_SERIAL_OFFSET_V3, 0x019000).every((b) => b === 0xFF),
-    'V3b tail must not be written when SHA-256 verification fails'
-  );
-
-  // 3. V3 tail restore readback failure throws READBACK_MISMATCH
-  const badTailFlash = new Uint8Array(256 * 1024).fill(0xFF);
-  badTailFlash.set(serial16, FLASH_SERIAL_OFFSET_V3);
-  const badTailMock = new MockHidDevice({
-    vid: MACROSILICON_VID,
-    pid: 0x0001,
-    family: ChipFamily.V3,
-    flashSize: 256 * 1024,
-    initialFlash: badTailFlash,
-    corruptReadbackOffset: FLASH_SERIAL_OFFSET_V3 + 4,
-    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
-  });
-  const badTailDev = await Ms213xDevice.openAndProbe(badTailMock);
-  await assert.rejects(
-    () => flashImage(badTailDev, v3aImg, { backupConfirmed: true }),
-    (err) => err.code === 'READBACK_MISMATCH' && /V3 tail restore verification failed/.test(err.message)
-  );
+  // 2. V3b SHA-256 mismatch aborts BEFORE restoring 0x018040..0x018FFF; 3. Tail readback mismatch throws
+  for (const [img, corruptOfs, re, checkEmptyTail] of [
+    [v3bImg, 0x0200, /Readback SHA-256 mismatch/, true],
+    [v3aImg, FLASH_SERIAL_OFFSET_V3 + 4, /V3 tail restore verification failed/, false],
+  ]) {
+    const mock = new MockHidDevice({
+      vid: MACROSILICON_VID, pid: 0x0001, family: ChipFamily.V3, flashSize: 256 * 1024,
+      initialFlash: makeV3Flash(serial16, false), corruptReadbackOffset: corruptOfs,
+      openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
+    });
+    const dev = await Ms213xDevice.openAndProbe(mock);
+    await assert.rejects(() => flashImage(dev, img, { backupConfirmed: true }), (e) => e.code === 'READBACK_MISMATCH' && re.test(e.message));
+    if (checkEmptyTail) assert.ok(mock.flash.subarray(FLASH_SERIAL_OFFSET_V3, 0x019000).every((b) => b === 0xFF));
+  }
 
   // 4. Full 256 KiB V3 SPI backup already containing serial bytes flashes verbatim without rejection
-  const fullBackup = new Uint8Array(256 * 1024).fill(0xFF);
-  fullBackup.set(v3bImg, 0);
   const backupSerial = new TextEncoder().encode('1111222233334444');
+  const fullBackup = makeV3Flash(backupSerial, false, false);
+  fullBackup.set(v3bImg, 0);
   fullBackup.set(backupSerial, FLASH_SERIAL_OFFSET_V3);
   fullBackup.set([0x4E, 0x56, 0xAA, 0x55], 0x1D000);
-  const existingFlash = new Uint8Array(256 * 1024).fill(0xFF);
-  existingFlash.set(serial16, FLASH_SERIAL_OFFSET_V3);
-
-  const bkpRestoreMock = new MockHidDevice({
-    vid: MACROSILICON_VID,
-    pid: 0x0001,
-    family: ChipFamily.V3,
-    flashSize: 256 * 1024,
-    initialFlash: existingFlash,
-    openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
+  const bkpMock = new MockHidDevice({
+    vid: MACROSILICON_VID, pid: 0x0001, family: ChipFamily.V3, flashSize: 256 * 1024,
+    initialFlash: makeV3Flash(serial16, false), openCfg: { targetId: TARGET_MS2131S, capFlags: v3Caps, cfgSource: 3 },
   });
-  const bkpRestoreDev = await Ms213xDevice.openAndProbe(bkpRestoreMock);
-  const bkpReport = await flashImage(bkpRestoreDev, fullBackup, {
-    imageName: 'full-backup.bin',
-    backupConfirmed: true,
-  });
+  const bkpDev = await Ms213xDevice.openAndProbe(bkpMock);
+  const bkpReport = await flashImage(bkpDev, fullBackup, { imageName: 'full-backup.bin', backupConfirmed: true });
   assert.equal(bkpReport.readbackSha256, await sha256Hex(fullBackup));
-  assert.deepEqual(
-    Array.from(bkpRestoreMock.flash.subarray(FLASH_SERIAL_OFFSET_V3, FLASH_SERIAL_OFFSET_V3 + 16)),
-    Array.from(backupSerial)
-  );
-  assert.deepEqual(Array.from(bkpRestoreMock.flash.subarray(0x1D000, 0x1D004)), [0x4E, 0x56, 0xAA, 0x55]);
+  assert.deepEqual(Array.from(bkpMock.flash.subarray(FLASH_SERIAL_OFFSET_V3, FLASH_SERIAL_OFFSET_V3 + 16)), Array.from(backupSerial));
+  assert.deepEqual(Array.from(bkpMock.flash.subarray(0x1D000, 0x1D004)), [0x4E, 0x56, 0xAA, 0x55]);
 });
 
 test('image & patch_app: V3b OSD patching requires mscf.caps.osd', async () => {
   const noOsdCaps = CAP_HDMI_TX | CAP_SPDIF_OUT | CAP_EXT_CODEC | CAP_FLASH_SAVE | CAP_S_SERIES;
   const v3NoOsd = buildSyntheticImage({
-    v3: true,
-    withOsd: true,
-    mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: noOsdCaps }),
+    v3: true, withOsd: true, mscf: buildMscfBlob({ targetId: TARGET_MS2131S, capFlags: noOsdCaps }),
   });
-  const newOsd = new Uint8Array(OSD_LOGO_RAW_LEN).fill(0x55);
-
-  await assert.rejects(
-    () => patchFirmwareImage(v3NoOsd, { osdSlot0: newOsd }),
-    /CAP_OSD/
-  );
-
+  await assert.rejects(() => patchFirmwareImage(v3NoOsd, { osdSlot0: new Uint8Array(OSD_LOGO_RAW_LEN).fill(0x55) }), /CAP_OSD/);
   await withMockDom({}, async ({ getEl }) => {
     await patchLoadBinBytes(v3NoOsd, 'ms2131s-no-osd.bin');
     assert.equal(getEl('sec-osd-patch').disabled, true);
@@ -4723,188 +4586,74 @@ test('image & patch_app: V3b OSD patching requires mscf.caps.osd', async () => {
 
 test('webhid: readActiveEdid hasLoopOut covers 345f:2131/2133, 534d:2131, and prioritizes openCfg.caps.hdmiTx', async () => {
   const edid = getEdidPresetBytes('1080p60-2ch');
-
-  // Stock 345f:2131, 345f:2133, and 534d:2131 scan XDATA EDID window
-  for (const [vid, pid, family, numbered] of [
-    [MACROSILICON_VID, 0x2131, ChipFamily.V2, false],
-    [MACROSILICON_VID, 0x2133, ChipFamily.V3, true],
-    [MACROSILICON_ROM_VID, 0x2131, ChipFamily.V2, true],
+  for (const [vid, pid, family, numbered, openCfg, expFound] of [
+    [MACROSILICON_VID, 0x2131, ChipFamily.V2, false, null, true],
+    [MACROSILICON_VID, 0x2133, ChipFamily.V3, true, null, true],
+    [MACROSILICON_ROM_VID, 0x2131, ChipFamily.V2, true, null, true],
+    [MACROSILICON_VID, 0x2131, ChipFamily.V2, false, { targetId: TARGET_MS2130, capFlags: CAP_UVC_XU }, false],
+    [MACROSILICON_VID, 0x0001, ChipFamily.V3, true, { targetId: TARGET_MS2131S, capFlags: CAP_HDMI_TX | CAP_S_SERIES, cfgSource: 3 }, true],
   ]) {
-    const mock = new MockHidDevice({
-      vid,
-      pid,
-      family,
-      numbered,
-      openCfg: null,
-    });
+    const mock = new MockHidDevice({ vid, pid, family, numbered, openCfg });
     mock.xdata.set(edid, 0x2400);
     const dev = await Ms213xDevice.openAndProbe(mock);
     const active = await dev.readActiveEdid();
-    assert.equal(active.found, true, `${vid.toString(16)}:${pid.toString(16)} should scan XDATA EDID`);
-    assert.equal(active.source, 'xdata_ram');
+    assert.equal(active.found, expFound);
+    if (expFound) assert.equal(active.source, 'xdata_ram');
     await dev.close();
   }
-
-  // openCfg.caps.hdmiTx === false suppresses XDATA scan even on 345f:2131
-  const noTxMock = new MockHidDevice({
-    vid: MACROSILICON_VID,
-    pid: 0x2131,
-    family: ChipFamily.V2,
-    numbered: false,
-    openCfg: { targetId: TARGET_MS2130, capFlags: CAP_UVC_XU },
-  });
-  noTxMock.xdata.set(edid, 0x2400);
-  const noTxDev = await Ms213xDevice.openAndProbe(noTxMock);
-  const noTxActive = await noTxDev.readActiveEdid();
-  assert.equal(noTxActive.found, false);
-  await noTxDev.close();
-
-  // openCfg.caps.hdmiTx === true enables XDATA scan even on 345f:0001
-  const recTxMock = new MockHidDevice({
-    vid: MACROSILICON_VID,
-    pid: 0x0001,
-    family: ChipFamily.V3,
-    openCfg: { targetId: TARGET_MS2131S, capFlags: CAP_HDMI_TX | CAP_S_SERIES, cfgSource: 3 },
-  });
-  recTxMock.xdata.set(edid, 0x2400);
-  const recTxDev = await Ms213xDevice.openAndProbe(recTxMock);
-  const recTxActive = await recTxDev.readActiveEdid();
-  assert.equal(recTxActive.found, true);
-  assert.equal(recTxActive.source, 'xdata_ram');
-  await recTxDev.close();
 });
 
 test('proto & config_app: matchingCapPatternForRgb color sync and TX_BLANK_OPT_P21_BTN V2 guard', async () => {
-  assert.equal(matchingCapPatternForRgb('#ffffff'), 0x04);
-  assert.equal(matchingCapPatternForRgb('#FFFFFF'), 0x04);
-  assert.equal(matchingCapPatternForRgb('#000000'), TX_CAP_PAT_BLACK_HW);
-  assert.equal(matchingCapPatternForRgb('#0000ff'), 0x01);
-  assert.equal(matchingCapPatternForRgb('#00ff00'), 0x02);
-  assert.equal(matchingCapPatternForRgb('#00FF00'), 0x02);
-  assert.equal(matchingCapPatternForRgb('#ff0000'), 0x03);
-  assert.equal(matchingCapPatternForRgb('#FF0000'), 0x03);
-  assert.equal(matchingCapPatternForRgb('#ab1b93'), null);
-  assert.equal(matchingCapPatternForRgb([0, 255, 0]), 0x02);
-  assert.equal(matchingCapPatternForRgb('bad'), null);
+  for (const [rgb, exp] of [
+    ['#ffffff', 0x04], ['#FFFFFF', 0x04], ['#000000', TX_CAP_PAT_BLACK_HW], ['#0000ff', 0x01],
+    ['#00ff00', 0x02], ['#00FF00', 0x02], ['#ff0000', 0x03], ['#FF0000', 0x03],
+    ['#ab1b93', null], [[0, 255, 0], 0x02], ['bad', null],
+  ]) {
+    assert.equal(matchingCapPatternForRgb(rgb), exp);
+  }
 
-  // V2 device refuses TX_BLANK_OPT_P21_BTN in webhid.js
-  const v2TxMock = new MockHidDevice({
-    vid: MACROSILICON_VID,
-    pid: 0x2131,
-    family: ChipFamily.V2,
-    numbered: false,
+  const v2TxDev = await Ms213xDevice.openAndProbe(new MockHidDevice({
+    vid: MACROSILICON_VID, pid: 0x2131, family: ChipFamily.V2, numbered: false,
     openCfg: { targetId: TARGET_MS2131, capFlags: CAP_HDMI_TX | CAP_FLASH_SAVE },
     openCfg2: { cap2Flags: CAP2_COLD_RESET | CAP2_TX_CTRL },
-  });
-  const v2TxDev = await Ms213xDevice.openAndProbe(v2TxMock);
-  await assert.rejects(
-    () => v2TxDev.setTxParam(TxParam.BLANK_OPTS, TX_BLANK_OPT_P21_BTN),
-    /S-series/
-  );
+  }));
+  await assert.rejects(() => v2TxDev.setTxParam(TxParam.BLANK_OPTS, TX_BLANK_OPT_P21_BTN), /S-series/);
   await v2TxDev.close();
 
-  // DOM integration: #tx-blank-color syncs #tx-cap-pattern on input/change; V2 disables #tx-p21-btn and #cfg-edid_mode
-  const prevDoc = globalThis.document;
-  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  const elems = new Map();
-  const makeDomEl = (id) => ({
-    id,
-    value: '',
-    checked: false,
-    disabled: false,
-    hidden: false,
-    textContent: '',
-    scrollTop: 0,
-    scrollHeight: 0,
-    options: [],
-    children: [],
-    listeners: new Map(),
-    addEventListener(type, fn) {
-      if (!this.listeners.has(type)) this.listeners.set(type, []);
-      this.listeners.get(type).push(fn);
-    },
-    async dispatch(type, ev = {}) {
-      for (const fn of this.listeners.get(type) || []) {
-        await fn(ev);
-      }
-    },
-    appendChild(child) {
-      this.children.push(child);
-      return child;
-    },
+  const v2NonTxMock = new MockHidDevice({
+    vid: MACROSILICON_VID, pid: 0x2130, family: ChipFamily.V2, numbered: false,
+    openCfg: { targetId: TARGET_MS2130, capFlags: CAP_FLASH_SAVE },
+    openCfg2: { cap2Flags: CAP2_COLD_RESET | CAP2_TX_CTRL },
   });
-  const getEl = (id) => {
-    if (!elems.has(id)) elems.set(id, makeDomEl(id));
-    return elems.get(id);
-  };
-
-  try {
-    getEl('tx-cap-pattern').value = '4';
-    getEl('tx-blank-color').value = '#ffffff';
-    getEl('tx-p21-btn').checked = true;
-    getEl('tx-scope').value = 'both';
-    getEl('tx-scope').options = [{ value: 'both' }, { value: 'loopout' }, { value: 'capture' }];
-    getEl('tx-vsif-mode').options = [{ value: '0' }, { value: '1' }, { value: '2' }];
-    getEl('mix-monitor').options = [{ value: '0' }, { value: '1' }, { value: '2' }, { value: '3' }];
-
-    globalThis.document = {
-      getElementById: getEl,
-      querySelectorAll: () => [],
-      createElement: (tag) => makeDomEl(tag),
-      createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
-    };
-
-    const v2NonTxMock = new MockHidDevice({
-      vid: MACROSILICON_VID,
-      pid: 0x2130,
-      family: ChipFamily.V2,
-      numbered: false,
-      openCfg: { targetId: TARGET_MS2130, capFlags: CAP_FLASH_SAVE },
-      openCfg2: { cap2Flags: CAP2_COLD_RESET | CAP2_TX_CTRL },
-    });
-
-    Object.defineProperty(globalThis, 'navigator', {
-      value: {
-        hid: {
-          addEventListener() {},
-          async requestDevice() {
-            return [v2NonTxMock];
-          },
-        },
-      },
-      configurable: true,
-      writable: true,
-    });
-
-    configState.device = null;
-    configState.busy = false;
-    configInit();
-
-    await getEl('tx-blank-color').dispatch('input', { target: { value: '#00ff00' } });
-    assert.equal(getEl('tx-cap-pattern').value, '2');
-    await getEl('tx-blank-color').dispatch('change', { target: { value: '#FF0000' } });
-    assert.equal(getEl('tx-cap-pattern').value, '3');
-    await getEl('tx-blank-color').dispatch('input', { target: { value: '#ab1b93' } });
-    assert.equal(getEl('tx-cap-pattern').value, '3');
-
-    await configHandleConnect();
-    assert.equal(getEl('cfg-edid_mode').disabled, true);
-    assert.equal(getEl('tx-p21-btn').disabled, true);
-    assert.equal(getEl('tx-p21-btn').checked, false);
-
-    // Even if DOM checkbox were forced true, handleTxBlank on V2 never transmits TX_BLANK_OPT_P21_BTN
-    getEl('tx-p21-btn').checked = true;
-    await configHandleTxBlank(true);
-    assert.equal(v2NonTxMock.txCtrl.blankOpts & TX_BLANK_OPT_P21_BTN, 0);
-
-    await configState.device.close();
-    configState.device = null;
-  } finally {
-    globalThis.document = prevDoc;
-    if (prevNavDesc) {
-      Object.defineProperty(globalThis, 'navigator', prevNavDesc);
-    } else {
-      delete globalThis.navigator;
+  await withMockDom(
+    {
+      'tx-cap-pattern': { value: '4' },
+      'tx-blank-color': { value: '#ffffff' },
+      'tx-p21-btn': { checked: true },
+      'tx-scope': { value: 'both', options: [{ value: 'both' }, { value: 'loopout' }, { value: 'capture' }] },
+      'tx-vsif-mode': { options: [{ value: '0' }, { value: '1' }, { value: '2' }] },
+      'mix-monitor': { options: [{ value: '0' }, { value: '1' }, { value: '2' }, { value: '3' }] },
+    },
+    async ({ getEl, setNavigator }) => {
+      setNavigator({ hid: { addEventListener() {}, async requestDevice() { return [v2NonTxMock]; } } });
+      configState.device = null;
+      configState.busy = false;
+      configInit();
+      await getEl('tx-blank-color').dispatch('input', { target: { value: '#00ff00' } });
+      assert.equal(getEl('tx-cap-pattern').value, '2');
+      await getEl('tx-blank-color').dispatch('change', { target: { value: '#FF0000' } });
+      assert.equal(getEl('tx-cap-pattern').value, '3');
+      await getEl('tx-blank-color').dispatch('input', { target: { value: '#ab1b93' } });
+      assert.equal(getEl('tx-cap-pattern').value, '3');
+      await configHandleConnect();
+      assert.equal(getEl('cfg-edid_mode').disabled, true);
+      assert.equal(getEl('tx-p21-btn').disabled, true);
+      assert.equal(getEl('tx-p21-btn').checked, false);
+      getEl('tx-p21-btn').checked = true;
+      await configHandleTxBlank(true);
+      assert.equal(v2NonTxMock.txCtrl.blankOpts & TX_BLANK_OPT_P21_BTN, 0);
+      await configState.device.close();
+      configState.device = null;
     }
-  }
+  );
 });

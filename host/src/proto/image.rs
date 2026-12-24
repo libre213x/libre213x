@@ -1631,37 +1631,29 @@ mod tests {
         assert_eq!(ser.offset, FLASH_SERIAL_OFFSET_V2);
         assert_eq!(ser.serial, "12345678");
 
-        // V3 16-byte ASCII serial, 8-byte ASCII + 0xFF fallback, 8-byte binary + 0xFF fallback,
-        // and non-digit / short-image rejection.
-        let (mut v3_16, _, _) = make_synthetic_v3_image(0x20000, 0, [0x14, 0x1A, 0x05, 0x15]);
-        v3_16[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
-            .copy_from_slice(b"2026052100001234");
-        let r_v3_16 = parse_image(&v3_16).unwrap();
-        let ser_16 = r_v3_16.flash_serial.expect("V3 16-byte ASCII serial");
-        assert_eq!(ser_16.offset, FLASH_SERIAL_OFFSET_V3);
-        assert_eq!(ser_16.serial, "2026052100001234");
-
-        let mut v3_8_ascii = v3_16.clone();
-        v3_8_ascii[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN]
-            .copy_from_slice(b"87654321");
-        v3_8_ascii[FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN
-            ..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
-            .fill(0xFF);
-        let ser_8a = parse_image(&v3_8_ascii).unwrap().flash_serial.unwrap();
-        assert_eq!(ser_8a.offset, FLASH_SERIAL_OFFSET_V3);
-        assert_eq!(ser_8a.serial, "87654321");
-
-        let mut v3_8_bin = v3_8_ascii.clone();
-        v3_8_bin[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN]
-            .copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
-        let ser_8b = parse_image(&v3_8_bin).unwrap().flash_serial.unwrap();
-        assert_eq!(ser_8b.offset, FLASH_SERIAL_OFFSET_V3);
-        assert_eq!(ser_8b.serial, "12345678");
-
-        let mut v3_bad_tail = v3_8_ascii;
-        v3_bad_tail[FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN] = 0xAA;
-        assert_eq!(parse_image(&v3_bad_tail).unwrap().flash_serial, None);
-
+        // V3 16-byte ASCII, 8-byte ASCII/binary + 0xFF tail, and invalid/short rejection.
+        let (v3_base, _, _) = make_synthetic_v3_image(0x20000, 0, [0x14, 0x1A, 0x05, 0x15]);
+        for (bytes, exp) in [
+            (b"2026052100001234".as_slice(), Some("2026052100001234")),
+            (
+                b"87654321\xff\xff\xff\xff\xff\xff\xff\xff",
+                Some("87654321"),
+            ),
+            (
+                b"\x01\x02\x03\x04\x05\x06\x07\x08\xff\xff\xff\xff\xff\xff\xff\xff",
+                Some("12345678"),
+            ),
+            (b"87654321\xaa\xff\xff\xff\xff\xff\xff\xff", None),
+        ] {
+            let mut img = v3_base.clone();
+            img[FLASH_SERIAL_OFFSET_V3..FLASH_SERIAL_OFFSET_V3 + FLASH_SERIAL_LEN_V3]
+                .copy_from_slice(bytes);
+            let want = exp.map(|s| FlashSerial {
+                offset: FLASH_SERIAL_OFFSET_V3,
+                serial: s.into(),
+            });
+            assert_eq!(parse_image(&img).unwrap().flash_serial, want);
+        }
         let (v3_short, _, _) = make_synthetic_v3_image(V3_TRAILER_END, 0, [0x14, 0x1A, 0x05, 0x15]);
         assert_eq!(parse_image(&v3_short).unwrap().flash_serial, None);
 

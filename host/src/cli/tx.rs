@@ -835,44 +835,21 @@ mod tests {
             .is_err()
         );
 
-        // TX-less MS2130S rejects VSIF passthrough while V2 MS2131 allows VSIF passthrough
-        // and strip (and refuses S-series audio-src replacement).
-        assert!(
-            run_with_device(
-                &mut dev30s,
-                TxCommand::Vsif {
-                    mode: "passthrough".into()
-                },
-                true
-            )
-            .is_err()
-        );
+        // TX-less MS2130S rejects VSIF passthrough; V2 MS2131 allows VSIF passthrough/strip
+        // and HDR strip, refuses S-series audio-src and P2.1 button (--button on), allows --button off.
+        let vsif = |m: &str| TxCommand::Vsif { mode: m.into() };
+        assert!(run_with_device(&mut dev30s, vsif("passthrough"), true).is_err());
 
         let mut dev31 = mock_ms2131();
         assert!(
             run_with_device(&mut dev31, TxCommand::AudioSrc { src: "mic".into() }, true).is_err()
         );
-        run_with_device(
-            &mut dev31,
-            TxCommand::Vsif {
-                mode: "passthrough".into(),
-            },
-            true,
-        )
-        .unwrap();
+        run_with_device(&mut dev31, vsif("passthrough"), true).unwrap();
         assert_eq!(
             dev31.read_tx_ctrl().unwrap().vsif_mode,
             TxVsifMode::Passthrough
         );
-        // V2 MS2131 also allows VSIF strip and HDR strip.
-        run_with_device(
-            &mut dev31,
-            TxCommand::Vsif {
-                mode: "strip".into(),
-            },
-            true,
-        )
-        .unwrap();
+        run_with_device(&mut dev31, vsif("strip"), true).unwrap();
         run_with_device(
             &mut dev31,
             TxCommand::Hdr {
@@ -882,61 +859,31 @@ mod tests {
         )
         .unwrap();
 
-        // V2 MS2131 refuses P2.1 privacy button (--button on / TX_BLANK_OPT_P21_BTN)
-        // while allowing --button off; S-series allows --button on.
-        let err_btn = run_with_device(
-            &mut dev31,
-            TxCommand::Blank {
-                color: None,
-                scope: None,
-                cap_pattern: None,
-                mute_audio: false,
-                no_mute_audio: false,
-                gcp_avmute: false,
-                no_gcp_avmute: false,
-                button: Some("on".into()),
-            },
-            true,
-        )
-        .unwrap_err();
-        assert!(err_btn.message.contains("S-series"));
+        let blank_cmd = |button: &str| TxCommand::Blank {
+            color: None,
+            scope: None,
+            cap_pattern: None,
+            mute_audio: false,
+            no_mute_audio: false,
+            gcp_avmute: false,
+            no_gcp_avmute: false,
+            button: Some(button.into()),
+        };
+        assert!(
+            run_with_device(&mut dev31, blank_cmd("on"), true)
+                .unwrap_err()
+                .message
+                .contains("S-series")
+        );
         assert!(
             dev31
                 .set_tx_param(TxParam::BlankOpts, TX_BLANK_OPT_P21_BTN)
                 .is_err()
         );
-        run_with_device(
-            &mut dev31,
-            TxCommand::Blank {
-                color: None,
-                scope: None,
-                cap_pattern: None,
-                mute_audio: false,
-                no_mute_audio: false,
-                gcp_avmute: false,
-                no_gcp_avmute: false,
-                button: Some("off".into()),
-            },
-            true,
-        )
-        .unwrap();
+        run_with_device(&mut dev31, blank_cmd("off"), true).unwrap();
 
         let mut dev31s = mock_ms2131s();
-        run_with_device(
-            &mut dev31s,
-            TxCommand::Blank {
-                color: None,
-                scope: None,
-                cap_pattern: None,
-                mute_audio: false,
-                no_mute_audio: false,
-                gcp_avmute: false,
-                no_gcp_avmute: false,
-                button: Some("on".into()),
-            },
-            true,
-        )
-        .unwrap();
+        run_with_device(&mut dev31s, blank_cmd("on"), true).unwrap();
         assert!(dev31s.read_tx_ctrl().unwrap().p21_btn_en);
     }
 }
