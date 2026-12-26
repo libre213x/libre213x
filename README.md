@@ -9,6 +9,10 @@ See [docs/vs-stock.md](docs/vs-stock.md) for differences from stock firmware and
 
 Browser flasher, config, and patcher: https://libre213x.org
 
+| MS2130 | MS2131 | MS2130S | MS2131S |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/images/boards/ms2130-hagibis-ext.jpg" alt="MS2130" height="150"> | <img src="docs/images/boards/ms2131-hagibis-ext.jpg" alt="MS2131" height="150"> | <img src="docs/images/boards/ms2130s-lanstar-u3plus-ext.jpg" alt="MS2130S" height="150"> | <img src="docs/images/boards/ms2131s-generic-loopout-ext.jpg" alt="MS2131S" height="150"> |
+
 > [!WARNING]
 > Back up SPI flash before flashing. Flashing is at your own risk and may brick hardware.
 > Independent project unaffiliated with MacroSilicon, provided as-is without warranty. USB VID `0x345F` is kept for compatibility.
