@@ -96,6 +96,15 @@ Because generic enclosures and brand stickers change frequently without notice, 
 | `MS2130S` | `345f:2132` | QFN-64 dongle / stick | HDMI IN, USB 3.0 (Type-A or Type-C) | `>= 256 KiB` (`0x40000`) | `ms2130s` (V3b banked, `116,736` B) | Verified. 24 MHz CPU, adds NV12, bit-exact RGB24 bypass (up to `1440p30`), `640x360`, 6ch UAC, raster MJPEG Q-table, V3b OSD splash, AV pattern gen, capture privacy. Stock boots with `SPIM_CFG=0x10` (use `--recovery`). |
 | `MS2131S` | `345f:2133` | LQFP-100 box | HDMI IN, HDMI OUT loop-through, USB 3.0, 3.5 mm mic/headphone/line (CJC8988 + ES7240), optional SPDIF pin 73 | `>= 256 KiB` (`0x40000`) | `ms2131s`, `ms2131s-6ch`, `ms2131s-hud` (V3a `98,356` B / V3b `116,736` B) | Verified. 48 MHz CPU, adds HDMI TX loop-out (HDR10/HLG DRM, TX privacy/audio-src/vol), CJC8988 (`P0.6` mic detect), 3-way HW audio mixer, UAC OUT playback, 4-alt/6ch UAC IN, `640x360`, zigzag Q-table. |
 
+### Tested Hardware Photos
+
+| Chip | Device | Photo |
+|---|---|---|
+| `MS2130` | Hagibis USB 3.0 HDMI capture dongle (`345f:2130`) | <img src="images/boards/ms2130-hagibis-ext.jpg" alt="MS2130 Hagibis dongle" height="220"> |
+| `MS2131` | Hagibis USB 3.0 HDMI loop-out capture card (`345f:2131`) | <img src="images/boards/ms2131-hagibis-ext.jpg" alt="MS2131 Hagibis loop-out card" height="220"> |
+| `MS2130S` | LANStar 4K 60Hz U3 PLUS capture dongle (`345f:2132`) | <img src="images/boards/ms2130s-lanstar-u3plus-ext.jpg" alt="MS2130S LANStar U3 PLUS dongle" height="220"> |
+| `MS2131S` | Generic MS2131S loop-out box (`345f:2133`) | <img src="images/boards/ms2131s-generic-loopout-ext.jpg" alt="MS2131S generic loop-out box" height="220"> <img src="images/boards/ms2131s-generic-loopout-top.jpg" alt="MS2131S V1.2 PCB top" height="220"> |
+
 Notes on SPI NOR flash capacity:
 
 - All four chips copy firmware from external SPI NOR into internal code SRAM at reset (`64 KiB` on V2, `96 KiB` on V3) and do not execute in place (no XIP).
