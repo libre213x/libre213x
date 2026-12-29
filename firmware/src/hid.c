@@ -711,10 +711,10 @@ void hid_sdram_stream_begin(uint16_t start_page, uint16_t start_ofs) MS_NONBANKE
     hid_sd.wn    = 0U;
 }
 
-void hid_sdram_stream_feed(const __xdata uint8_t *src, uint8_t len) MS_NONBANKED
+void hid_sdram_stream_feed(const __xdata uint8_t *src, uint16_t len) MS_NONBANKED
 {
     uint8_t wn = hid_sd.wn;
-    uint8_t i = 0U;
+    uint16_t i = 0U;
 
     if (len == 0U)
         return;
@@ -810,7 +810,7 @@ static void hid_bulk_out(void) MS_NONBANKED
 #if MS_IS_S_SERIES && MS_DEMO_HOOKS
 #if MS_DEMO_HID_SDRAM_UPLOAD
         if (!recovery_mode)
-            hid_sdram_stream_feed(&spi_buf[skip], (uint8_t)n);
+            hid_sdram_stream_feed(&spi_buf[skip], n);
         else
 #endif
             spi_write_cur(n, &spi_buf[skip]);
