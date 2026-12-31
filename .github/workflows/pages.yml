@@ -35,6 +35,7 @@ jobs:
           mkdir -p _site _site/releases
           cp web/CNAME web/index.html web/flash.html web/config.html web/patch.html web/test-pattern.html _site/
           cp -r web/js _site/js
+          cp -r web/slides _site/slides
 
       - name: Compute release cache key
         id: rel-key
