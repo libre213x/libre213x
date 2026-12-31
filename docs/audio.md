@@ -94,6 +94,10 @@ When the high-rate FIFO wedge persists for 5 ticks (50 ms), run the following re
 3. **Pulse audio FIFO reset**: Set `AUD_FIFO_CTRL[0] = 1` with `REG_AUPLL_FIFO_EN[0] = 0`, wait `delay_units(100)`, then release reset.
 4. **Enforce cooldown**: Wait 100 ticks (1 s) before allowing another kick.
 
+### Channel Layout Changes (S-Series)
+
+A source switching between 2ch and multichannel PCM at an unchanged sample rate leaves ACR locked, so `hdmi_rx_audio_config()` does not reset anything and the 6ch UAC channel mapping can end up wrong. When the Audio InfoFrame `CC` or `CA` changes, `rx_aud_resync_poll()` pulses the RX audio FIFO reset (`0xE240[0]`) and re-applies the active UAC alt setting about 50 ms and 200 ms later.
+
 ## AUPLL Clock Generator
 
 The AUPLL block (`0xFC00..0xFC3B`) synthesizes the recovered `256*fs` or `128*fs` audio clock from HDMI ACR data. It clocks the RX audio FIFO, the Audio Serial Port, and the HDMI TX audio shell.
