@@ -1130,6 +1130,15 @@ void frame_rate_apply(void)
     uint8_t ovl = overlay_active();
 #endif
 
+#if !MS_DEMO_HOOKS
+    /* The S-series MJPEG encoder does not resume after a live pause/re-setup (stream freezes on
+     * the last frame), so take the full stop/restart path from stream_state_sync() instead. */
+    if (active != 0U && video_running != 0U && cur_format == UVC_FMT_MJPEG) {
+        uvc_mark_vs_dirty();
+        return;
+    }
+#endif
+
     if (active != 0U)
         video_capture_pause_hw();
 
