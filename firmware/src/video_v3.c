@@ -1046,6 +1046,12 @@ static void s_watchdog_poll(uint8_t gl_on) MS_SAMEBANK
     uint8_t fps;
 
     fps = (stream_fps != 0U) ? stream_fps : 30U;
+#if MS_HAS_OVERLAY
+    /* The overlay pixel clock cap runs 4K at ~20 fps regardless of stream_fps; do not
+     * mistake that slower cadence for a stall. */
+    if (cur_format == UVC_FMT_MJPEG && overlay_active() != 0U && fps > 15U)
+        fps = 15U;
+#endif
     lim = (uint16_t)(((uint16_t)(fps >> 1) + 400U) / (uint16_t)fps);
     EA = 0;
     fc = frame_count;
@@ -1061,6 +1067,11 @@ static void s_watchdog_poll(uint8_t gl_on) MS_SAMEBANK
         }
         if (i == 0U) {
             s_gl_flags = 0U;
+            if (cur_format == UVC_FMT_MJPEG) {
+                /* The MJPEG encoder does not survive a live pause/resume. */
+                uvc_mark_vs_dirty();
+                return;
+            }
             video_capture_pause_hw();
             video_capture_resume();
         }

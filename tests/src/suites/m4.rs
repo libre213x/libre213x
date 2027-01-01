@@ -1484,19 +1484,19 @@ fn stress_s_mjpeg_recovery(
         HostStep::snapshot("mj_nosig"),
         HostStep::hdmi_mode("1080p50_rgb", false),
         HostStep::hdmi_wait_cond("mj_lock1_wait", is_locked_mjpg.clone(), 2_500_000),
-        HostStep::wait(40_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mj_lock1"),
         HostStep::hdmi_unplug(),
         HostStep::hdmi_wait_cond("mj_unplug_wait", is_nosig_mjpg, 1_500_000),
-        HostStep::wait(40_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mj_unplug"),
         HostStep::hdmi_mode("1080p50_rgb", false),
-        HostStep::hdmi_wait_cond("mj_lock2_wait", is_locked_mjpg, 2_500_000),
-        HostStep::wait(40_000),
+        HostStep::hdmi_wait_cond("mj_lock2_wait", is_locked_mjpg, 6_000_000),
+        HostStep::wait(1_000_000),
         HostStep::snapshot("mj_lock2"),
     ];
 
-    let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 18_000_000, false)?;
+    let res = run_m4_sim(code, flash_bytes, script, v3, syms, 4, 40_000_000, false)?;
 
     let qtabs = if v3 {
         &res.model.s_mjpeg_qtabs
