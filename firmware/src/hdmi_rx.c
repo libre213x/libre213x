@@ -229,6 +229,9 @@ struct rx_fsm_vars {
     uint8_t  md_recheck_ticks;
     uint8_t  unmute_ticks;
     uint8_t  afifo_wedge_ticks;
+#if MS_IS_S_SERIES
+    uint8_t  aud_resync_ticks;
+#endif
     uint8_t  afifo_recov_cd;
     uint8_t  rx_hdcp_aksv;
 };
@@ -243,6 +246,9 @@ static __xdata uint16_t rx_live_tmds;
 #define md_recheck_ticks   rx_v.md_recheck_ticks
 #define unmute_ticks       rx_v.unmute_ticks
 #define afifo_wedge_ticks  rx_v.afifo_wedge_ticks
+#if MS_IS_S_SERIES
+#define aud_resync_ticks   rx_v.aud_resync_ticks
+#endif
 #define afifo_recov_cd     rx_v.afifo_recov_cd
 #define rx_hdcp_aksv       rx_v.rx_hdcp_aksv
 static __xdata uint8_t last_raw_bypass;
@@ -1505,6 +1511,26 @@ reset_wedge:
     afifo_wedge_ticks = 0U;
 }
 
+#if MS_IS_S_SERIES
+/* A 2ch <-> multichannel switch at an unchanged sample rate leaves ACR locked, so nothing else
+ * realigns the RX FIFO and the 6ch UAC packer to the new sample packet layout. Restart both
+ * twice, as audio packets may change layout slightly before or after the Audio InfoFrame. */
+#define AUD_RESYNC_TICKS        20U
+#define AUD_RESYNC_EARLY_TICK   15U
+
+static void rx_aud_resync_poll(void) MS_SAMEBANK
+{
+    if (aud_resync_ticks == 0U)
+        return;
+    aud_resync_ticks--;
+    if (aud_resync_ticks != 0U && aud_resync_ticks != AUD_RESYNC_EARLY_TICK)
+        return;
+    XBYTE[REG_AUD_CTRL] &= (uint8_t)~0x01U;
+    rx_afifo_reset_pulse();
+    aud_cfg_dirty = 1U; /* main loop re-runs audio_s_apply_alt() */
+}
+#endif
+
 static void rx_step_locked(void) MS_SAMEBANK
 {
     /* flags bits: [0]=vsi_evt, [2]=vid_chg, [3]=vsi_pkt_chg,
@@ -1557,6 +1583,10 @@ static void rx_step_locked(void) MS_SAMEBANK
                 flags |= 0x04U;
             if (rx_info_cmp((uint8_t)offsetof(struct hdmi_info, audio_channels), 2U) != 0U)
                 flags |= 0x10U;
+#if MS_IS_S_SERIES
+            if ((flags & 0x10U) != 0U)
+                aud_resync_ticks = AUD_RESYNC_TICKS;
+#endif
             if ((flags & 0x14U) != 0U)
                 copy_tmp_to_rx_info();
         }
@@ -1610,6 +1640,9 @@ static void rx_step_locked(void) MS_SAMEBANK
 
     audio_watchdog_poll();
     rx_afifo_wedge_poll();
+#if MS_IS_S_SERIES
+    rx_aud_resync_poll();
+#endif
     rx_aud_non_pcm_poll();
 
     if (raw_bypass_mode != last_raw_bypass)
